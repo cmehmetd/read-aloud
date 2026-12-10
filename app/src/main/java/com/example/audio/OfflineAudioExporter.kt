@@ -13,19 +13,29 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.example.model.AudioFormat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 object OfflineAudioExporter {
+
+    private const val STREAM_BUFFER_FRAMES = 4096
+    private const val STREAM_WINDOW_FRAMES = 8192
+    private const val RAW_READ_BUFFER_BYTES = 65536
 
     data class SavedAudioResult(
         val fileName: String,
@@ -38,6 +48,30 @@ object OfflineAudioExporter {
         val bitsPerSample: Int,
         val pcmSamples: ShortArray
     )
+
+    internal data class WavStreamInfo(
+        val sampleRate: Int,
+        val numChannels: Int,
+        val bitsPerSample: Int,
+        val audioFormat: Int,
+        val dataOffset: Long,
+        val dataSizeBytes: Long
+    ) {
+        val bytesPerSample: Int
+            get() = (bitsPerSample / 8).coerceAtLeast(1)
+        val rawChannels: Int
+            get() = numChannels.coerceAtLeast(1)
+        val bytesPerFrame: Int
+            get() = bytesPerSample * rawChannels
+        val totalFrames: Long
+            get() = if (bytesPerFrame > 0) dataSizeBytes / bytesPerFrame else 0L
+    }
+
+    private interface PcmOutputSink : AutoCloseable {
+        fun writeStereoPcm(samples: ShortArray, sampleCount: Int)
+        fun writeSilenceFrames(frameCount: Int)
+        fun finish()
+    }
 
     suspend fun exportSegments(
         context: Context,
@@ -52,55 +86,26 @@ object OfflineAudioExporter {
             throw IllegalStateException("Dışa aktarılacak ses bulunamadı")
         }
 
-        onStageProgress("Ses parçaları birleştiriliyor...", 0.72f)
-        val parsedSegments = segmentFiles.map { readWavFile(it) }
-        val targetSampleRate = parsedSegments.first().sampleRate
-        val targetChannels = parsedSegments.first().numChannels
-
-        val combinedPcm = combinePcmSegments(
-            segments = parsedSegments,
-            targetSampleRate = targetSampleRate,
-            targetChannels = targetChannels,
-            pauseMs = if (insertPauseBetweenSegments) 280 else 60
-        )
-
-        val normalizedPcm = normalizeQuietAudio(combinedPcm)
-        if (!hasAudibleSamples(normalizedPcm)) {
-            throw IllegalStateException("Seçili ses ile ses verisi üretilemedi. Lütfen başka bir ses seçin.")
-        }
-
-        // Add subtle leading/trailing silence so Bluetooth A2DP headphones don't clip the beginning when waking from idle
-        val exportPcm = wrapWithLeadTrailSilence(
-            samples = normalizedPcm,
-            sampleRate = targetSampleRate,
-            channels = targetChannels,
-            leadMs = 350,
-            trailMs = 200
-        )
-
         val tempDir = File(context.cacheDir, "export_tmp").apply { mkdirs() }
         val tempOutputFile = File(tempDir, "export_${System.currentTimeMillis()}.${format.extension}")
 
         try {
             when (format) {
                 AudioFormat.WAV -> {
-                    onStageProgress("WAV dosyası hazırlanıyor...", 0.85f)
-                    val stereoWav = convertChannels(exportPcm, targetChannels, 2)
-                    writeWavFile(
-                        file = tempOutputFile,
-                        samples = stereoWav,
-                        sampleRate = targetSampleRate,
-                        numChannels = 2
+                    streamSegmentsToWavFile(
+                        segmentFiles = segmentFiles,
+                        outputFile = tempOutputFile,
+                        insertPauseBetweenSegments = insertPauseBetweenSegments,
+                        onStageProgress = onStageProgress
                     )
                 }
 
                 AudioFormat.M4A -> {
-                    onStageProgress("M4A formatına dönüştürülüyor...", 0.82f)
-                    encodePcmToM4a(
+                    streamSegmentsToM4aFile(
+                        segmentFiles = segmentFiles,
                         outputFile = tempOutputFile,
-                        samples = exportPcm,
-                        sampleRate = targetSampleRate,
-                        numChannels = targetChannels
+                        insertPauseBetweenSegments = insertPauseBetweenSegments,
+                        onStageProgress = onStageProgress
                     )
                 }
             }
@@ -130,6 +135,777 @@ object OfflineAudioExporter {
             SavedAudioResult(fileName = finalFileName, uriString = savedUriString)
         } finally {
             tempOutputFile.delete()
+        }
+    }
+
+    internal suspend fun streamSegmentsToWavFile(
+        segmentFiles: List<File>,
+        outputFile: File,
+        insertPauseBetweenSegments: Boolean,
+        onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
+    ) {
+        if (segmentFiles.isEmpty()) {
+            throw IllegalStateException("Dışa aktarılacak ses bulunamadı")
+        }
+        onStageProgress("Ses parçaları analiz ediliyor...", 0.71f)
+        val (infos, gain) = inspectSegmentsAndComputeGain(segmentFiles)
+        val targetSampleRate = infos.first().sampleRate
+
+        onStageProgress("WAV dosyası oluşturuluyor...", 0.74f)
+        StreamingWavSink(outputFile = outputFile, sampleRate = targetSampleRate).use { sink ->
+            streamSegmentsIntoSink(
+                segmentFiles = segmentFiles,
+                segmentInfos = infos,
+                gain = gain,
+                targetSampleRate = targetSampleRate,
+                insertPauseBetweenSegments = insertPauseBetweenSegments,
+                sink = sink,
+                progressLabel = "WAV dosyası oluşturuluyor",
+                onStageProgress = onStageProgress
+            )
+        }
+    }
+
+    private suspend fun streamSegmentsToM4aFile(
+        segmentFiles: List<File>,
+        outputFile: File,
+        insertPauseBetweenSegments: Boolean,
+        onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
+    ) {
+        if (segmentFiles.isEmpty()) {
+            throw IllegalStateException("Dışa aktarılacak ses bulunamadı")
+        }
+        onStageProgress("Ses parçaları analiz ediliyor...", 0.71f)
+        val (infos, gain) = inspectSegmentsAndComputeGain(segmentFiles)
+        // Standardize to 44100 Hz Stereo for universal Android AAC-LC encoder & Bluetooth A2DP playback compatibility
+        val aacSampleRate = 44100
+
+        onStageProgress("M4A formatına dönüştürülüyor...", 0.74f)
+        StreamingM4aSink(outputFile = outputFile, sampleRate = aacSampleRate).use { sink ->
+            streamSegmentsIntoSink(
+                segmentFiles = segmentFiles,
+                segmentInfos = infos,
+                gain = gain,
+                targetSampleRate = aacSampleRate,
+                insertPauseBetweenSegments = insertPauseBetweenSegments,
+                sink = sink,
+                progressLabel = "M4A oluşturuluyor",
+                onStageProgress = onStageProgress
+            )
+        }
+    }
+
+    private suspend fun inspectSegmentsAndComputeGain(
+        segmentFiles: List<File>
+    ): Pair<List<WavStreamInfo>, Double> {
+        val rawBuffer = ByteArray(RAW_READ_BUFFER_BYTES)
+        val infos = ArrayList<WavStreamInfo>(segmentFiles.size)
+        var maxPeak = 0
+
+        for (file in segmentFiles) {
+            coroutineContext.ensureActive()
+            val info = readWavStreamInfo(file)
+            infos.add(info)
+            val filePeak = scanSegmentPeak(file, info, rawBuffer)
+            if (filePeak > maxPeak) {
+                maxPeak = filePeak
+            }
+        }
+
+        if (maxPeak == 0) {
+            throw IllegalStateException("Seçili ses ile ses verisi üretilemedi. Lütfen başka bir ses seçin.")
+        }
+
+        val gain = if (maxPeak < 18_000) {
+            (24_000.0 / maxPeak.toDouble()).coerceIn(1.0, 3.0)
+        } else {
+            1.0
+        }
+        return infos to gain
+    }
+
+    internal fun readWavStreamInfo(file: File): WavStreamInfo {
+        val fileLength = file.length()
+        if (fileLength < 44L) {
+            throw IllegalStateException("Geçersiz WAV dosyası")
+        }
+
+        RandomAccessFile(file, "r").use { raf ->
+            val header = ByteArray(12)
+            raf.readFully(header)
+            if (String(header, 0, 4) != "RIFF") {
+                throw IllegalStateException("RIFF başlığı bulunamadı")
+            }
+            if (String(header, 8, 4) != "WAVE") {
+                throw IllegalStateException("WAVE başlığı bulunamadı")
+            }
+
+            var audioFormat = 1
+            var sampleRate = 22050
+            var numChannels = 1
+            var bitsPerSample = 16
+            var foundFmt = false
+            var dataOffset = -1L
+            var dataSizeBytes = 0L
+
+            val chunkHeader = ByteArray(8)
+            val fmtBytes = ByteArray(16)
+
+            while (raf.filePointer + 8L <= fileLength) {
+                raf.readFully(chunkHeader)
+                val chunkId = String(chunkHeader, 0, 4)
+                val rawChunkSize = ByteBuffer.wrap(chunkHeader, 4, 4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .int
+                    .toLong() and 0xFFFFFFFFL
+                val chunkStart = raf.filePointer
+                val remaining = (fileLength - chunkStart).coerceAtLeast(0L)
+                val safeSize = minOf(rawChunkSize, remaining)
+
+                when (chunkId) {
+                    "fmt " -> {
+                        if (safeSize >= 16L) {
+                            raf.readFully(fmtBytes)
+                            val fmtBuf = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
+                            audioFormat = fmtBuf.short.toInt() and 0xFFFF
+                            numChannels = fmtBuf.short.toInt() and 0xFFFF
+                            sampleRate = fmtBuf.int
+                            fmtBuf.int // byteRate
+                            fmtBuf.short // blockAlign
+                            bitsPerSample = fmtBuf.short.toInt() and 0xFFFF
+                            foundFmt = true
+                        }
+                        val nextPos = chunkStart + safeSize + (safeSize % 2L)
+                        raf.seek(minOf(nextPos, fileLength))
+                    }
+
+                    "data" -> {
+                        val effectiveDataSize = if (rawChunkSize == 0L && remaining > 0L) {
+                            remaining
+                        } else {
+                            safeSize
+                        }
+                        dataOffset = chunkStart
+                        dataSizeBytes = effectiveDataSize
+                        val nextPos = chunkStart + effectiveDataSize + (effectiveDataSize % 2L)
+                        raf.seek(minOf(nextPos, fileLength))
+                    }
+
+                    else -> {
+                        val nextPos = chunkStart + safeSize + (safeSize % 2L)
+                        raf.seek(minOf(nextPos, fileLength))
+                    }
+                }
+            }
+
+            if (!foundFmt || dataOffset < 0L || dataSizeBytes <= 0L || sampleRate <= 0 || numChannels <= 0) {
+                throw IllegalStateException("TTS ses çıktısı boş")
+            }
+            if (!(audioFormat == 1 && bitsPerSample == 16) && !(audioFormat == 3 && bitsPerSample == 32)) {
+                throw IllegalStateException("Desteklenmeyen WAV formatı: format=$audioFormat bit=$bitsPerSample")
+            }
+
+            return WavStreamInfo(
+                sampleRate = sampleRate,
+                numChannels = numChannels,
+                bitsPerSample = bitsPerSample,
+                audioFormat = audioFormat,
+                dataOffset = dataOffset,
+                dataSizeBytes = dataSizeBytes
+            )
+        }
+    }
+
+    private fun scanSegmentPeak(
+        file: File,
+        info: WavStreamInfo,
+        rawBuffer: ByteArray
+    ): Int {
+        var peak = 0
+        val sampleSize = info.bytesPerSample
+        val maxAlignedBytes = (rawBuffer.size / sampleSize) * sampleSize
+        if (maxAlignedBytes <= 0) return 0
+
+        FileInputStream(file).use { fis ->
+            skipExact(fis, info.dataOffset)
+            val bis = BufferedInputStream(fis, RAW_READ_BUFFER_BYTES)
+            var bytesRemaining = info.dataSizeBytes
+            val isFloat32 = info.audioFormat == 3 && info.bitsPerSample == 32
+
+            while (bytesRemaining >= sampleSize) {
+                val want = minOf(maxAlignedBytes.toLong(), bytesRemaining).toInt()
+                val alignedWant = (want / sampleSize) * sampleSize
+                if (alignedWant <= 0) break
+                val bytesRead = readUpToAligned(bis, rawBuffer, alignedWant, sampleSize)
+                if (bytesRead <= 0) break
+                bytesRemaining -= bytesRead
+
+                val bb = ByteBuffer.wrap(rawBuffer, 0, bytesRead).order(ByteOrder.LITTLE_ENDIAN)
+                if (isFloat32) {
+                    val count = bytesRead / 4
+                    for (i in 0 until count) {
+                        val s = (bb.float.coerceIn(-1.0f, 1.0f) * 32767f).toInt()
+                        val absVal = kotlin.math.abs(s)
+                        if (absVal > peak) peak = absVal
+                    }
+                } else {
+                    val count = bytesRead / 2
+                    for (i in 0 until count) {
+                        val absVal = kotlin.math.abs(bb.short.toInt())
+                        if (absVal > peak) peak = absVal
+                    }
+                }
+            }
+        }
+        return peak
+    }
+
+    private suspend fun streamSegmentsIntoSink(
+        segmentFiles: List<File>,
+        segmentInfos: List<WavStreamInfo>,
+        gain: Double,
+        targetSampleRate: Int,
+        insertPauseBetweenSegments: Boolean,
+        sink: PcmOutputSink,
+        progressLabel: String,
+        onStageProgress: (String, Float) -> Unit
+    ) {
+        val rawReadBuffer = ByteArray(RAW_READ_BUFFER_BYTES)
+        val srcStereoWindow = ShortArray(STREAM_WINDOW_FRAMES * 2)
+        val outStereoBuffer = ShortArray(STREAM_BUFFER_FRAMES * 2)
+
+        // Add subtle leading/trailing silence so Bluetooth A2DP headphones don't clip the beginning when waking from idle
+        val leadFrames = ((targetSampleRate.toLong() * 350L) / 1000L).toInt()
+        val trailFrames = ((targetSampleRate.toLong() * 200L) / 1000L).toInt()
+        val pauseMs = if (insertPauseBetweenSegments) 280L else 60L
+        val pauseFrames = ((targetSampleRate.toLong() * pauseMs) / 1000L).toInt()
+
+        if (leadFrames > 0) {
+            sink.writeSilenceFrames(leadFrames)
+        }
+
+        val total = segmentFiles.size
+        for (index in segmentFiles.indices) {
+            coroutineContext.ensureActive()
+            streamSingleSegment(
+                file = segmentFiles[index],
+                info = segmentInfos[index],
+                gain = gain,
+                targetSampleRate = targetSampleRate,
+                rawReadBuffer = rawReadBuffer,
+                srcStereoWindow = srcStereoWindow,
+                outStereoBuffer = outStereoBuffer,
+                sink = sink
+            )
+            if (index < segmentFiles.lastIndex && pauseFrames > 0) {
+                sink.writeSilenceFrames(pauseFrames)
+            }
+            val fraction = 0.74f + (0.20f * (index + 1).toFloat() / total.toFloat())
+            onStageProgress("$progressLabel (${index + 1}/$total)...", fraction)
+        }
+
+        if (trailFrames > 0) {
+            sink.writeSilenceFrames(trailFrames)
+        }
+        sink.finish()
+    }
+
+    private fun streamSingleSegment(
+        file: File,
+        info: WavStreamInfo,
+        gain: Double,
+        targetSampleRate: Int,
+        rawReadBuffer: ByteArray,
+        srcStereoWindow: ShortArray,
+        outStereoBuffer: ShortArray,
+        sink: PcmOutputSink
+    ) {
+        val totalSrcFrames = info.totalFrames
+        if (totalSrcFrames <= 0L) return
+
+        val bytesPerFrame = info.bytesPerFrame
+        val isFloat32 = info.audioFormat == 3 && info.bitsPerSample == 32
+        val rawChannels = info.rawChannels
+
+        FileInputStream(file).use { fis ->
+            skipExact(fis, info.dataOffset)
+            val bis = BufferedInputStream(fis, RAW_READ_BUFFER_BYTES)
+
+            if (info.sampleRate == targetSampleRate) {
+                var framesRemaining = totalSrcFrames
+                while (framesRemaining > 0L) {
+                    val maxFramesThisRead = minOf(
+                        STREAM_BUFFER_FRAMES.toLong(),
+                        minOf(framesRemaining, (rawReadBuffer.size / bytesPerFrame).toLong())
+                    ).toInt()
+                    if (maxFramesThisRead <= 0) break
+                    val wantBytes = maxFramesThisRead * bytesPerFrame
+                    val bytesRead = readUpToAligned(bis, rawReadBuffer, wantBytes, bytesPerFrame)
+                    if (bytesRead <= 0) break
+                    val framesRead = bytesRead / bytesPerFrame
+                    framesRemaining -= framesRead
+
+                    decodeFramesToStereo(
+                        rawBytes = rawReadBuffer,
+                        framesCount = framesRead,
+                        rawChannels = rawChannels,
+                        isFloat32 = isFloat32,
+                        gain = gain,
+                        dstStereo = outStereoBuffer,
+                        dstFrameOffset = 0
+                    )
+                    sink.writeStereoPcm(outStereoBuffer, framesRead * 2)
+                }
+                return
+            }
+
+            // Streaming linear resampling with sliding frame window so chunk boundaries never click
+            val totalDstFrames = ((totalSrcFrames * targetSampleRate.toDouble()) / info.sampleRate.toDouble())
+                .toLong()
+                .coerceAtLeast(1L)
+            val ratio = info.sampleRate.toDouble() / targetSampleRate.toDouble()
+
+            var windowStartFrame = 0L
+            var windowFrameCount = 0
+            var srcFramesReadFromFile = 0L
+
+            fun fillWindowFromFile() {
+                while (windowFrameCount < STREAM_WINDOW_FRAMES && srcFramesReadFromFile < totalSrcFrames) {
+                    val spaceFrames = STREAM_WINDOW_FRAMES - windowFrameCount
+                    val fileFramesLeft = (totalSrcFrames - srcFramesReadFromFile).toInt()
+                    val maxByRaw = rawReadBuffer.size / bytesPerFrame
+                    val framesToRead = minOf(spaceFrames, minOf(fileFramesLeft, maxByRaw))
+                    if (framesToRead <= 0) break
+
+                    val wantBytes = framesToRead * bytesPerFrame
+                    val bytesRead = readUpToAligned(bis, rawReadBuffer, wantBytes, bytesPerFrame)
+                    if (bytesRead <= 0) {
+                        srcFramesReadFromFile = totalSrcFrames
+                        break
+                    }
+                    val framesRead = bytesRead / bytesPerFrame
+                    decodeFramesToStereo(
+                        rawBytes = rawReadBuffer,
+                        framesCount = framesRead,
+                        rawChannels = rawChannels,
+                        isFloat32 = isFloat32,
+                        gain = gain,
+                        dstStereo = srcStereoWindow,
+                        dstFrameOffset = windowFrameCount
+                    )
+                    windowFrameCount += framesRead
+                    srcFramesReadFromFile += framesRead
+                }
+            }
+
+            fillWindowFromFile()
+            if (windowFrameCount <= 0) return
+
+            var outFrameCount = 0
+            for (dstFrame in 0L until totalDstFrames) {
+                val srcPos = dstFrame.toDouble() * ratio
+                val idx0 = srcPos.toLong().coerceIn(0L, totalSrcFrames - 1L)
+                val idx1 = (idx0 + 1L).coerceIn(0L, totalSrcFrames - 1L)
+                val frac = srcPos - idx0.toDouble()
+
+                while (idx1 >= windowStartFrame + windowFrameCount && srcFramesReadFromFile < totalSrcFrames) {
+                    val keepFrom = (idx0 - windowStartFrame).toInt().coerceIn(0, windowFrameCount)
+                    val keepCount = windowFrameCount - keepFrom
+                    if (keepFrom > 0 && keepCount > 0) {
+                        System.arraycopy(
+                            srcStereoWindow,
+                            keepFrom * 2,
+                            srcStereoWindow,
+                            0,
+                            keepCount * 2
+                        )
+                    }
+                    windowStartFrame += keepFrom
+                    windowFrameCount = keepCount
+                    fillWindowFromFile()
+                    if (windowFrameCount <= 0) break
+                }
+                if (windowFrameCount <= 0) break
+
+                val local0 = (idx0 - windowStartFrame).toInt().coerceIn(0, windowFrameCount - 1)
+                val local1 = (idx1 - windowStartFrame).toInt().coerceIn(0, windowFrameCount - 1)
+
+                val l0 = srcStereoWindow[local0 * 2].toDouble()
+                val l1 = srcStereoWindow[local1 * 2].toDouble()
+                val r0 = srcStereoWindow[local0 * 2 + 1].toDouble()
+                val r1 = srcStereoWindow[local1 * 2 + 1].toDouble()
+
+                outStereoBuffer[outFrameCount * 2] = (l0 + (l1 - l0) * frac)
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+                outStereoBuffer[outFrameCount * 2 + 1] = (r0 + (r1 - r0) * frac)
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+                outFrameCount++
+
+                if (outFrameCount == STREAM_BUFFER_FRAMES) {
+                    sink.writeStereoPcm(outStereoBuffer, outFrameCount * 2)
+                    outFrameCount = 0
+                }
+            }
+
+            if (outFrameCount > 0) {
+                sink.writeStereoPcm(outStereoBuffer, outFrameCount * 2)
+            }
+        }
+    }
+
+    private fun decodeFramesToStereo(
+        rawBytes: ByteArray,
+        framesCount: Int,
+        rawChannels: Int,
+        isFloat32: Boolean,
+        gain: Double,
+        dstStereo: ShortArray,
+        dstFrameOffset: Int
+    ) {
+        val bb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val applyGain = gain != 1.0
+
+        fun readSampleAsShort(): Short {
+            val baseSample = if (isFloat32) {
+                (bb.float.coerceIn(-1.0f, 1.0f) * 32767f).toDouble()
+            } else {
+                bb.short.toDouble()
+            }
+            return if (applyGain) {
+                (baseSample * gain)
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+            } else {
+                baseSample
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+            }
+        }
+
+        for (i in 0 until framesCount) {
+            val outIdx = (dstFrameOffset + i) * 2
+            if (rawChannels == 1) {
+                val s = readSampleAsShort()
+                dstStereo[outIdx] = s
+                dstStereo[outIdx + 1] = s
+            } else {
+                dstStereo[outIdx] = readSampleAsShort()
+                dstStereo[outIdx + 1] = readSampleAsShort()
+                for (ch in 2 until rawChannels) {
+                    if (isFloat32) bb.float else bb.short
+                }
+            }
+        }
+    }
+
+    private fun skipExact(input: InputStream, bytesToSkip: Long) {
+        var remaining = bytesToSkip
+        while (remaining > 0L) {
+            val skipped = input.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                if (input.read() == -1) break
+                remaining--
+            }
+        }
+    }
+
+    private fun readUpToAligned(
+        input: InputStream,
+        buffer: ByteArray,
+        maxBytes: Int,
+        alignment: Int
+    ): Int {
+        var totalRead = 0
+        while (totalRead < maxBytes) {
+            val read = input.read(buffer, totalRead, maxBytes - totalRead)
+            if (read <= 0) break
+            totalRead += read
+        }
+        return (totalRead / alignment) * alignment
+    }
+
+    private class StreamingWavSink(
+        private val outputFile: File,
+        sampleRate: Int
+    ) : PcmOutputSink {
+
+        private val numChannels = 2
+        private val byteRate = sampleRate * numChannels * 2
+        private val blockAlign = numChannels * 2
+        private val bos = BufferedOutputStream(FileOutputStream(outputFile), RAW_READ_BUFFER_BYTES)
+        private val byteScratch = ByteArray(STREAM_BUFFER_FRAMES * 2 * 2)
+        private val silenceShorts = ShortArray(STREAM_BUFFER_FRAMES * 2)
+        private var totalDataBytes = 0L
+        private var finished = false
+        private var closed = false
+
+        init {
+            val placeholderHeader = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray())
+                putInt(36)
+                put("WAVE".toByteArray())
+                put("fmt ".toByteArray())
+                putInt(16)
+                putShort(1)
+                putShort(numChannels.toShort())
+                putInt(sampleRate)
+                putInt(byteRate)
+                putShort(blockAlign.toShort())
+                putShort(16)
+                put("data".toByteArray())
+                putInt(0)
+            }.array()
+            bos.write(placeholderHeader)
+        }
+
+        override fun writeStereoPcm(samples: ShortArray, sampleCount: Int) {
+            var offset = 0
+            while (offset < sampleCount) {
+                val chunkSamples = minOf(STREAM_BUFFER_FRAMES * 2, sampleCount - offset)
+                val bb = ByteBuffer.wrap(byteScratch, 0, chunkSamples * 2).order(ByteOrder.LITTLE_ENDIAN)
+                bb.asShortBuffer().put(samples, offset, chunkSamples)
+                val bytesToWrite = chunkSamples * 2
+                bos.write(byteScratch, 0, bytesToWrite)
+                totalDataBytes += bytesToWrite
+                offset += chunkSamples
+            }
+        }
+
+        override fun writeSilenceFrames(frameCount: Int) {
+            var remaining = frameCount
+            while (remaining > 0) {
+                val chunkFrames = minOf(STREAM_BUFFER_FRAMES, remaining)
+                writeStereoPcm(silenceShorts, chunkFrames * 2)
+                remaining -= chunkFrames
+            }
+        }
+
+        override fun finish() {
+            if (finished) return
+            finished = true
+            bos.flush()
+            bos.close()
+            closed = true
+
+            val clampedDataSize = totalDataBytes.coerceAtMost(0xFFFFFFFFL).toInt()
+            val clampedRiffSize = (36L + totalDataBytes).coerceAtMost(0xFFFFFFFFL).toInt()
+            val sizeBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+
+            RandomAccessFile(outputFile, "rw").use { raf ->
+                raf.seek(4L)
+                sizeBuf.clear()
+                sizeBuf.putInt(clampedRiffSize)
+                raf.write(sizeBuf.array())
+
+                raf.seek(40L)
+                sizeBuf.clear()
+                sizeBuf.putInt(clampedDataSize)
+                raf.write(sizeBuf.array())
+            }
+        }
+
+        override fun close() {
+            if (!closed) {
+                closed = true
+                try {
+                    bos.close()
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private class StreamingM4aSink(
+        private val outputFile: File,
+        private val sampleRate: Int
+    ) : PcmOutputSink {
+
+        private val aacChannels = 2
+        private val bytesPerFrame = aacChannels * 2
+        private val aacFrameBytes = 1024 * bytesPerFrame
+
+        private val format = MediaFormat.createAudioFormat(
+            MediaFormat.MIMETYPE_AUDIO_AAC,
+            sampleRate,
+            aacChannels
+        ).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(16384, aacFrameBytes * 2))
+        }
+
+        private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            start()
+        }
+
+        private val byteScratch = ByteArray(STREAM_BUFFER_FRAMES * 2 * 2)
+        private val silenceShorts = ShortArray(STREAM_BUFFER_FRAMES * 2)
+        private val bufferInfo = MediaCodec.BufferInfo()
+        private val writeBufferInfo = MediaCodec.BufferInfo()
+
+        private var muxer: MediaMuxer? = null
+        private var trackIndex = -1
+        private var muxerStarted = false
+        private var stopAttempted = false
+        private var wroteSample = false
+        private var lastPtsUs = -1L
+        private var totalSamplesFed = 0L
+        private var finished = false
+        private var closed = false
+
+        override fun writeStereoPcm(samples: ShortArray, sampleCount: Int) {
+            var sampleOffset = 0
+            while (sampleOffset < sampleCount) {
+                val chunkSamples = minOf(STREAM_BUFFER_FRAMES * 2, sampleCount - sampleOffset)
+                val bb = ByteBuffer.wrap(byteScratch, 0, chunkSamples * 2).order(ByteOrder.LITTLE_ENDIAN)
+                bb.asShortBuffer().put(samples, sampleOffset, chunkSamples)
+                feedRawBytes(byteScratch, chunkSamples * 2)
+                sampleOffset += chunkSamples
+            }
+        }
+
+        override fun writeSilenceFrames(frameCount: Int) {
+            var remaining = frameCount
+            while (remaining > 0) {
+                val chunkFrames = minOf(STREAM_BUFFER_FRAMES, remaining)
+                writeStereoPcm(silenceShorts, chunkFrames * 2)
+                remaining -= chunkFrames
+            }
+        }
+
+        private fun feedRawBytes(bytes: ByteArray, byteCount: Int) {
+            var offset = 0
+            while (offset < byteCount) {
+                val inputIndex = codec.dequeueInputBuffer(10_000)
+                if (inputIndex >= 0) {
+                    val inputBuffer = codec.getInputBuffer(inputIndex)
+                    if (inputBuffer != null) {
+                        inputBuffer.clear()
+                        val maxAvail = minOf(
+                            inputBuffer.remaining(),
+                            minOf(aacFrameBytes, byteCount - offset)
+                        )
+                        val chunkLen = (maxAvail / bytesPerFrame) * bytesPerFrame
+                        if (chunkLen > 0) {
+                            inputBuffer.put(bytes, offset, chunkLen)
+                            val ptsUs = (totalSamplesFed * 1_000_000L) / sampleRate
+                            codec.queueInputBuffer(inputIndex, 0, chunkLen, ptsUs, 0)
+                            offset += chunkLen
+                            totalSamplesFed += chunkLen / bytesPerFrame
+                        } else {
+                            break
+                        }
+                    }
+                }
+                drainEncoder(endOfStream = false)
+            }
+        }
+
+        private fun drainEncoder(endOfStream: Boolean) {
+            var idleOutputLoopsAfterInputDone = 0
+            while (true) {
+                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000 else 0)
+                if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (!endOfStream) break
+                    idleOutputLoopsAfterInputDone++
+                    if (idleOutputLoopsAfterInputDone > 500) break
+                } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    idleOutputLoopsAfterInputDone = 0
+                    if (!muxerStarted) {
+                        val newMuxer = MediaMuxer(
+                            outputFile.absolutePath,
+                            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                        )
+                        trackIndex = newMuxer.addTrack(codec.outputFormat)
+                        newMuxer.start()
+                        muxer = newMuxer
+                        muxerStarted = true
+                    }
+                } else if (outputIndex >= 0) {
+                    idleOutputLoopsAfterInputDone = 0
+                    val encodedData = codec.getOutputBuffer(outputIndex)
+                    val isCodecConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+
+                    if (encodedData != null && !isCodecConfig && bufferInfo.size > 0 && muxerStarted && muxer != null) {
+                        encodedData.position(bufferInfo.offset)
+                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                        val safePts = maxOf(lastPtsUs + 1L, bufferInfo.presentationTimeUs)
+                        lastPtsUs = safePts
+                        writeBufferInfo.set(
+                            bufferInfo.offset,
+                            bufferInfo.size,
+                            safePts,
+                            bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME
+                        )
+                        muxer?.writeSampleData(trackIndex, encodedData, writeBufferInfo)
+                        wroteSample = true
+                    }
+
+                    codec.releaseOutputBuffer(outputIndex, false)
+                    if (isEos) break
+                }
+            }
+        }
+
+        override fun finish() {
+            if (finished) return
+            finished = true
+
+            var eosQueued = false
+            for (attempt in 0 until 200) {
+                val inputIndex = codec.dequeueInputBuffer(10_000)
+                if (inputIndex >= 0) {
+                    val ptsUs = (totalSamplesFed * 1_000_000L) / sampleRate
+                    codec.queueInputBuffer(
+                        inputIndex,
+                        0,
+                        0,
+                        ptsUs,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                    )
+                    eosQueued = true
+                    break
+                }
+                drainEncoder(endOfStream = false)
+            }
+            if (eosQueued) {
+                drainEncoder(endOfStream = true)
+            }
+
+            if (!muxerStarted || !wroteSample) {
+                throw IllegalStateException("M4A ses parçası yazılamadı")
+            }
+
+            stopAttempted = true
+            muxer?.stop()
+        }
+
+        override fun close() {
+            if (closed) return
+            closed = true
+            try {
+                codec.stop()
+            } catch (_: Exception) {}
+            try {
+                codec.release()
+            } catch (_: Exception) {}
+            if (muxerStarted && wroteSample && !stopAttempted) {
+                try {
+                    muxer?.stop()
+                } catch (_: Exception) {}
+            }
+            try {
+                muxer?.release()
+            } catch (_: Exception) {}
         }
     }
 
@@ -379,172 +1155,6 @@ object OfflineAudioExporter {
         FileOutputStream(file).use { out ->
             out.write(header)
             out.write(pcmBuffer.array())
-        }
-    }
-
-    private fun encodePcmToM4a(
-        outputFile: File,
-        samples: ShortArray,
-        sampleRate: Int,
-        numChannels: Int
-    ) {
-        if (samples.isEmpty()) {
-            throw IllegalStateException("Kodlanacak ses verisi boş")
-        }
-
-        // Standardize to 44100 Hz Stereo for universal Android AAC-LC encoder & Bluetooth A2DP playback compatibility
-        val aacSampleRate = 44100
-        val aacChannels = 2
-        val stereoSamples = convertChannels(samples, numChannels, aacChannels)
-        val aacSamples = resamplePcm(stereoSamples, aacChannels, sampleRate, aacSampleRate)
-
-        val pcmBytes = ByteArray(aacSamples.size * 2)
-        ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(aacSamples)
-
-        val bytesPerFrame = aacChannels * 2
-        val aacFrameBytes = 1024 * bytesPerFrame
-
-        val format = MediaFormat.createAudioFormat(
-            MediaFormat.MIMETYPE_AUDIO_AAC,
-            aacSampleRate,
-            aacChannels
-        ).apply {
-            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(16384, aacFrameBytes * 2))
-        }
-
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
-
-        var muxer: MediaMuxer? = null
-        var trackIndex = -1
-        var muxerStarted = false
-        var stopAttempted = false
-        var wroteSample = false
-        var lastPtsUs = -1L
-
-        val bufferInfo = MediaCodec.BufferInfo()
-        val writeBufferInfo = MediaCodec.BufferInfo()
-        var inputOffset = 0
-        var inputDone = false
-        var outputDone = false
-        var totalSamplesFed = 0L
-        var idleOutputLoopsAfterInputDone = 0
-
-        try {
-            while (!outputDone) {
-                if (!inputDone) {
-                    val inputIndex = codec.dequeueInputBuffer(10_000)
-                    if (inputIndex >= 0) {
-                        val inputBuffer = codec.getInputBuffer(inputIndex)
-                        if (inputBuffer != null) {
-                            inputBuffer.clear()
-                            if (inputOffset >= pcmBytes.size) {
-                                val ptsUs = (totalSamplesFed * 1_000_000L) / aacSampleRate
-                                codec.queueInputBuffer(
-                                    inputIndex,
-                                    0,
-                                    0,
-                                    ptsUs,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                )
-                                inputDone = true
-                            } else {
-                                val maxAvail = minOf(
-                                    inputBuffer.remaining(),
-                                    minOf(aacFrameBytes, pcmBytes.size - inputOffset)
-                                )
-                                val chunkLen = (maxAvail / bytesPerFrame) * bytesPerFrame
-                                if (chunkLen > 0) {
-                                    inputBuffer.put(pcmBytes, inputOffset, chunkLen)
-                                    val ptsUs = (totalSamplesFed * 1_000_000L) / aacSampleRate
-                                    codec.queueInputBuffer(inputIndex, 0, chunkLen, ptsUs, 0)
-                                    inputOffset += chunkLen
-                                    totalSamplesFed += chunkLen / bytesPerFrame
-                                } else {
-                                    inputOffset = pcmBytes.size
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Drain all currently available encoded frames
-                while (true) {
-                    val outputIndex = codec.dequeueOutputBuffer(bufferInfo, if (inputDone) 10_000 else 0)
-                    if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                        if (inputDone) {
-                            idleOutputLoopsAfterInputDone++
-                            if (idleOutputLoopsAfterInputDone > 500) {
-                                outputDone = true
-                            }
-                        }
-                        break
-                    } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        idleOutputLoopsAfterInputDone = 0
-                        if (!muxerStarted) {
-                            val newMuxer = MediaMuxer(
-                                outputFile.absolutePath,
-                                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-                            )
-                            trackIndex = newMuxer.addTrack(codec.outputFormat)
-                            newMuxer.start()
-                            muxer = newMuxer
-                            muxerStarted = true
-                        }
-                    } else if (outputIndex >= 0) {
-                        idleOutputLoopsAfterInputDone = 0
-                        val encodedData = codec.getOutputBuffer(outputIndex)
-                        val isCodecConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-
-                        if (encodedData != null && !isCodecConfig && bufferInfo.size > 0 && muxerStarted && muxer != null) {
-                            encodedData.position(bufferInfo.offset)
-                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                            val safePts = maxOf(lastPtsUs + 1L, bufferInfo.presentationTimeUs)
-                            lastPtsUs = safePts
-                            writeBufferInfo.set(
-                                bufferInfo.offset,
-                                bufferInfo.size,
-                                safePts,
-                                bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME
-                            )
-                            muxer.writeSampleData(trackIndex, encodedData, writeBufferInfo)
-                            wroteSample = true
-                        }
-
-                        codec.releaseOutputBuffer(outputIndex, false)
-                        if (isEos) {
-                            outputDone = true
-                            break
-                        }
-                    }
-                }
-            }
-
-            if (!muxerStarted || !wroteSample) {
-                throw IllegalStateException("M4A ses parçası yazılamadı")
-            }
-
-            stopAttempted = true
-            muxer?.stop()
-        } finally {
-            try {
-                codec.stop()
-            } catch (_: Exception) {}
-            try {
-                codec.release()
-            } catch (_: Exception) {}
-            if (muxerStarted && wroteSample && !stopAttempted) {
-                try {
-                    muxer?.stop()
-                } catch (_: Exception) {}
-            }
-            try {
-                muxer?.release()
-            } catch (_: Exception) {}
         }
     }
 

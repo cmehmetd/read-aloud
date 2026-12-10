@@ -103,4 +103,60 @@ class ReadAloudLogicTest {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun streamSegmentsToWavFile_handlesManySegmentsWithMixedRatesAndExactHeader() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "readaloud_stream_test_${System.nanoTime()}").apply {
+            mkdirs()
+        }
+        val segmentFiles = mutableListOf<File>()
+        val outputWav = File(tempDir, "merged_stream.wav")
+
+        try {
+            val monoWave = ShortArray(2205) { i -> ((i % 40) * 120).toShort() }
+            val stereoWave = ShortArray(4800) { i -> ((i % 50) * 100).toShort() }
+
+            for (idx in 0 until 75) {
+                val segFile = File(tempDir, "seg_$idx.wav")
+                if (idx % 2 == 0) {
+                    OfflineAudioExporter.writeWavFile(
+                        file = segFile,
+                        samples = monoWave,
+                        sampleRate = 22050,
+                        numChannels = 1
+                    )
+                } else {
+                    OfflineAudioExporter.writeWavFile(
+                        file = segFile,
+                        samples = stereoWave,
+                        sampleRate = 24000,
+                        numChannels = 2
+                    )
+                }
+                segmentFiles.add(segFile)
+            }
+
+            kotlinx.coroutines.runBlocking {
+                OfflineAudioExporter.streamSegmentsToWavFile(
+                    segmentFiles = segmentFiles,
+                    outputFile = outputWav,
+                    insertPauseBetweenSegments = true
+                )
+            }
+
+            assertTrue(outputWav.exists())
+            assertTrue(outputWav.length() > 44L)
+
+            val streamInfo = OfflineAudioExporter.readWavStreamInfo(outputWav)
+            assertEquals(22050, streamInfo.sampleRate)
+            assertEquals(2, streamInfo.numChannels)
+            assertEquals(16, streamInfo.bitsPerSample)
+            assertEquals(outputWav.length() - 44L, streamInfo.dataSizeBytes)
+
+            val parsedOutput = OfflineAudioExporter.readWavFile(outputWav)
+            assertTrue(OfflineAudioExporter.hasAudibleSamples(parsedOutput.pcmSamples))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
