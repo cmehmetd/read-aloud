@@ -127,12 +127,15 @@ class OfflineTtsManager(context: Context) {
             emptyList()
         }
 
-        // Keep installed local voices AND network voices (exclude only un-downloaded offline packs)
-        val usableVoices = rawVoices.filter { voice ->
+        // Only keep genuinely installed local offline voices (exclude all network voices)
+        val offlineInstalled = rawVoices.filter { voice ->
             val features = voice.features.orEmpty()
-            voice.isNetworkConnectionRequired ||
+            !voice.isNetworkConnectionRequired &&
                 !features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
-        }.ifEmpty { rawVoices }
+        }
+        val usableVoices = offlineInstalled.ifEmpty {
+            rawVoices.filter { voice -> !voice.isNetworkConnectionRequired }
+        }
 
         val trLocale = Locale.forLanguageTag("tr")
         val sortedVoices = usableVoices.sortedWith(
@@ -145,7 +148,6 @@ class OfflineTtsManager(context: Context) {
                     }
                 },
                 { it.locale.getDisplayLanguage(trLocale) },
-                { it.isNetworkConnectionRequired },
                 { it.name }
             )
         )
@@ -656,13 +658,15 @@ class OfflineTtsManager(context: Context) {
                 engine.language = targetVoice.locale
             }
         } else {
-            val defaultTr = voiceMap.values.firstOrNull {
+            val defaultLocal = voiceMap.values.firstOrNull {
                 it.locale.language == "tr" && !it.isNetworkConnectionRequired
-            } ?: engine.defaultVoice
-            if (defaultTr != null) {
-                val status = engine.setVoice(defaultTr)
+            } ?: voiceMap.values.firstOrNull {
+                !it.isNetworkConnectionRequired
+            } ?: engine.defaultVoice?.takeIf { !it.isNetworkConnectionRequired }
+            if (defaultLocal != null) {
+                val status = engine.setVoice(defaultLocal)
                 if (status != TextToSpeech.SUCCESS) {
-                    engine.language = defaultTr.locale
+                    engine.language = defaultLocal.locale
                 }
             } else {
                 engine.language = Locale.forLanguageTag("tr-TR")
