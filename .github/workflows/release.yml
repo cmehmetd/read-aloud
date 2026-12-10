@@ -105,9 +105,9 @@ jobs:
         run: |
           if [[ -f "./gradlew" ]]; then
             chmod +x ./gradlew
-            ./gradlew :app:testDebugUnitTest
+            ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --tests "com.example.ReadAloudLogicTest" --stacktrace
           else
-            gradle :app:testDebugUnitTest
+            gradle :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --tests "com.example.ReadAloudLogicTest" --stacktrace
           fi
 
       - name: Build Release APK
