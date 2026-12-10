@@ -28,7 +28,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -43,6 +45,7 @@ import com.example.ui.screens.DocumentScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.PodcastScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VideoScreen
 import com.example.ui.screens.VoiceTextScreen
 import com.example.ui.theme.ReadAloudTheme
 
@@ -112,6 +115,14 @@ fun ReadAloudApp(
         }
     }
 
+    val videoScriptPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onVideoScriptFilePicked(uri)
+        }
+    }
+
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
@@ -120,10 +131,17 @@ fun ReadAloudApp(
         }
     }
 
+    var pendingVideoExport by remember { mutableStateOf(false) }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        viewModel.exportCurrentAudio()
+        if (pendingVideoExport) {
+            pendingVideoExport = false
+            viewModel.exportMarkdownVideo()
+        } else {
+            viewModel.exportCurrentAudio()
+        }
     }
 
     val triggerSaveWithNotificationCheck = {
@@ -133,9 +151,24 @@ fun ReadAloudApp(
                 Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
+            pendingVideoExport = false
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             viewModel.exportCurrentAudio()
+        }
+    }
+
+    val triggerVideoExportWithNotificationCheck = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingVideoExport = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.exportMarkdownVideo()
         }
     }
 
@@ -221,11 +254,31 @@ fun ReadAloudApp(
                         )
                     }
 
+                    AppTab.VIDEO -> {
+                        VideoScreen(
+                            uiState = uiState,
+                            onTopicChange = viewModel::updateVideoTopic,
+                            onCopyPromptClick = viewModel::copyVideoPromptToClipboard,
+                            onScriptChange = viewModel::updateVideoScript,
+                            onLoadSampleClick = viewModel::loadSampleVideoScript,
+                            onPickScriptFileClick = {
+                                videoScriptPickerLauncher.launch(
+                                    arrayOf("text/*", "application/octet-stream")
+                                )
+                            },
+                            onSelectVoice = viewModel::setSelectedVoice,
+                            onPreviewVoice = viewModel::previewVoice,
+                            onStopPreview = viewModel::stopVoicePreview,
+                            onPlayStopPreviewClick = viewModel::togglePlayVideoPreview,
+                            onExportVideoClick = triggerVideoExportWithNotificationCheck
+                        )
+                    }
+
                     AppTab.PLAYER -> {
                         PlayerScreen(
                             uiState = uiState,
                             onOpenAudioFileClick = {
-                                audioPickerLauncher.launch(arrayOf("audio/*"))
+                                audioPickerLauncher.launch(arrayOf("audio/*", "video/*"))
                             },
                             onRefreshTracksClick = viewModel::refreshSavedTracks,
                             onSelectTrack = viewModel::playSavedTrack,
@@ -234,7 +287,8 @@ fun ReadAloudApp(
                             onSeekTo = viewModel::seekPlayerTo,
                             onSkipBy = viewModel::skipPlayerBy,
                             onStopClick = viewModel::stopPlayer,
-                            onSpeedChange = viewModel::setPlayerSpeed
+                            onSpeedChange = viewModel::setPlayerSpeed,
+                            onAttachVideoSurface = viewModel::attachVideoSurface
                         )
                     }
 
@@ -249,6 +303,7 @@ fun ReadAloudApp(
                                 onSelectAudioFormat = viewModel::setAudioFormat,
                                 onSaveCustomTextPrompt = viewModel::setCustomTextPrompt,
                                 onSaveCustomPodcastPrompt = viewModel::setCustomPodcastPrompt,
+                                onSaveCustomVideoPrompt = viewModel::setCustomVideoPrompt,
                                 modifier = Modifier.weight(1f)
                             )
                         }

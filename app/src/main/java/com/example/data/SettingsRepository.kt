@@ -33,6 +33,7 @@ class SettingsRepository(private val context: Context) {
         val GUEST_VOICE = stringPreferencesKey("guest_voice")
         val CUSTOM_TEXT_PROMPT = stringPreferencesKey("custom_text_prompt")
         val CUSTOM_PODCAST_PROMPT = stringPreferencesKey("custom_podcast_prompt")
+        val CUSTOM_VIDEO_PROMPT = stringPreferencesKey("custom_video_prompt")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -56,7 +57,8 @@ class SettingsRepository(private val context: Context) {
             hostVoiceName = prefs[Keys.HOST_VOICE],
             guestVoiceName = prefs[Keys.GUEST_VOICE],
             customTextPrompt = prefs[Keys.CUSTOM_TEXT_PROMPT],
-            customPodcastPrompt = prefs[Keys.CUSTOM_PODCAST_PROMPT]
+            customPodcastPrompt = prefs[Keys.CUSTOM_PODCAST_PROMPT],
+            customVideoPrompt = prefs[Keys.CUSTOM_VIDEO_PROMPT]
         )
     }
 
@@ -120,6 +122,13 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit {
             if (prompt.isNullOrBlank()) it.remove(Keys.CUSTOM_PODCAST_PROMPT)
             else it[Keys.CUSTOM_PODCAST_PROMPT] = prompt
+        }
+    }
+
+    suspend fun setCustomVideoPrompt(prompt: String?) {
+        context.dataStore.edit {
+            if (prompt.isNullOrBlank()) it.remove(Keys.CUSTOM_VIDEO_PROMPT)
+            else it[Keys.CUSTOM_VIDEO_PROMPT] = prompt
         }
     }
 

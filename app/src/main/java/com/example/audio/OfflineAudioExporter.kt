@@ -5,7 +5,6 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
-import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -18,6 +17,7 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -40,6 +40,16 @@ object OfflineAudioExporter {
     data class SavedAudioResult(
         val fileName: String,
         val uriString: String?
+    )
+
+    sealed interface ExportAudioItem {
+        data class AudioFile(val file: File) : ExportAudioItem
+        data class Silence(val durationMs: Long) : ExportAudioItem
+    }
+
+    internal data class EncodedAacStreamResult(
+        val outputFormat: MediaFormat,
+        val packetCount: Int
     )
 
     internal data class WavAudioData(
@@ -138,27 +148,111 @@ object OfflineAudioExporter {
         }
     }
 
+    suspend fun exportTimeline(
+        context: Context,
+        items: List<ExportAudioItem>,
+        format: AudioFormat,
+        saveTreeUriString: String?,
+        filePrefix: String,
+        insertPauseBetweenSpeech: Boolean,
+        onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
+    ): SavedAudioResult = withContext(Dispatchers.IO) {
+        val hasAnyAudio = items.any { it is ExportAudioItem.AudioFile }
+        if (items.isEmpty() || !hasAnyAudio) {
+            throw IllegalStateException("Dışa aktarılacak ses bulunamadı")
+        }
+
+        val tempDir = File(context.cacheDir, "export_tmp").apply { mkdirs() }
+        val tempOutputFile = File(tempDir, "export_${System.currentTimeMillis()}.${format.extension}")
+
+        try {
+            when (format) {
+                AudioFormat.WAV -> {
+                    streamTimelineToWavFile(
+                        items = items,
+                        outputFile = tempOutputFile,
+                        insertPauseBetweenSpeech = insertPauseBetweenSpeech,
+                        onStageProgress = onStageProgress
+                    )
+                }
+
+                AudioFormat.M4A -> {
+                    streamTimelineToM4aFile(
+                        items = items,
+                        outputFile = tempOutputFile,
+                        insertPauseBetweenSpeech = insertPauseBetweenSpeech,
+                        includeLeadTrailSilence = true,
+                        onStageProgress = onStageProgress
+                    )
+                }
+            }
+
+            if (!tempOutputFile.exists() || tempOutputFile.length() == 0L) {
+                throw IllegalStateException("Çıktı ses dosyası oluşturulamadı")
+            }
+
+            onStageProgress("Cihaza kaydediliyor...", 0.95f)
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val safePrefix = filePrefix
+                .replace(Regex("[^a-zA-Z0-9_\\-ğüşıöçĞÜŞİÖÇ ]"), "")
+                .trim()
+                .replace(" ", "_")
+                .take(24)
+                .ifBlank { "read_aloud" }
+            val finalFileName = "${safePrefix}_$timestamp.${format.extension}"
+
+            val savedUriString = saveFileToDestination(
+                context = context,
+                sourceFile = tempOutputFile,
+                fileName = finalFileName,
+                mimeType = format.mimeType,
+                saveTreeUriString = saveTreeUriString
+            )
+            onStageProgress("Tamamlandı", 1.0f)
+            SavedAudioResult(fileName = finalFileName, uriString = savedUriString)
+        } finally {
+            tempOutputFile.delete()
+        }
+    }
+
     internal suspend fun streamSegmentsToWavFile(
         segmentFiles: List<File>,
         outputFile: File,
         insertPauseBetweenSegments: Boolean,
         onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
     ) {
-        if (segmentFiles.isEmpty()) {
+        val items = segmentFiles.map { ExportAudioItem.AudioFile(it) }
+        streamTimelineToWavFile(
+            items = items,
+            outputFile = outputFile,
+            insertPauseBetweenSpeech = insertPauseBetweenSegments,
+            onStageProgress = onStageProgress
+        )
+    }
+
+    internal suspend fun streamTimelineToWavFile(
+        items: List<ExportAudioItem>,
+        outputFile: File,
+        insertPauseBetweenSpeech: Boolean,
+        onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
+    ) {
+        val audioFiles = items.filterIsInstance<ExportAudioItem.AudioFile>().map { it.file }
+        if (audioFiles.isEmpty()) {
             throw IllegalStateException("Dışa aktarılacak ses bulunamadı")
         }
         onStageProgress("Ses parçaları analiz ediliyor...", 0.71f)
-        val (infos, gain) = inspectSegmentsAndComputeGain(segmentFiles)
-        val targetSampleRate = infos.first().sampleRate
+        val (infoMap, gain) = inspectFilesAndComputeGain(audioFiles)
+        val targetSampleRate = infoMap.getValue(audioFiles.first()).sampleRate
 
         onStageProgress("WAV dosyası oluşturuluyor...", 0.74f)
         StreamingWavSink(outputFile = outputFile, sampleRate = targetSampleRate).use { sink ->
-            streamSegmentsIntoSink(
-                segmentFiles = segmentFiles,
-                segmentInfos = infos,
+            streamTimelineIntoSink(
+                items = items,
+                infoMap = infoMap,
                 gain = gain,
                 targetSampleRate = targetSampleRate,
-                insertPauseBetweenSegments = insertPauseBetweenSegments,
+                insertPauseBetweenSpeech = insertPauseBetweenSpeech,
+                includeLeadTrailSilence = true,
                 sink = sink,
                 progressLabel = "WAV dosyası oluşturuluyor",
                 onStageProgress = onStageProgress
@@ -166,28 +260,54 @@ object OfflineAudioExporter {
         }
     }
 
-    private suspend fun streamSegmentsToM4aFile(
+    internal suspend fun streamSegmentsToM4aFile(
         segmentFiles: List<File>,
         outputFile: File,
         insertPauseBetweenSegments: Boolean,
         onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
     ) {
-        if (segmentFiles.isEmpty()) {
-            throw IllegalStateException("Dışa aktarılacak ses bulunamadı")
+        val items = segmentFiles.map { ExportAudioItem.AudioFile(it) }
+        streamTimelineToM4aFile(
+            items = items,
+            outputFile = outputFile,
+            insertPauseBetweenSpeech = insertPauseBetweenSegments,
+            includeLeadTrailSilence = true,
+            onStageProgress = onStageProgress
+        )
+    }
+
+    internal suspend fun streamTimelineToM4aFile(
+        items: List<ExportAudioItem>,
+        outputFile: File,
+        insertPauseBetweenSpeech: Boolean,
+        includeLeadTrailSilence: Boolean = true,
+        onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
+    ) {
+        val audioFiles = items.filterIsInstance<ExportAudioItem.AudioFile>().map { it.file }
+        val gain: Double
+        val infoMap: Map<File, WavStreamInfo>
+        if (audioFiles.isEmpty()) {
+            infoMap = emptyMap()
+            gain = 1.0
+        } else {
+            onStageProgress("Ses parçaları analiz ediliyor...", 0.71f)
+            val inspected = inspectFilesAndComputeGain(audioFiles)
+            infoMap = inspected.first
+            gain = inspected.second
         }
-        onStageProgress("Ses parçaları analiz ediliyor...", 0.71f)
-        val (infos, gain) = inspectSegmentsAndComputeGain(segmentFiles)
+
         // Standardize to 44100 Hz Stereo for universal Android AAC-LC encoder & Bluetooth A2DP playback compatibility
         val aacSampleRate = 44100
 
         onStageProgress("M4A formatına dönüştürülüyor...", 0.74f)
         StreamingM4aSink(outputFile = outputFile, sampleRate = aacSampleRate).use { sink ->
-            streamSegmentsIntoSink(
-                segmentFiles = segmentFiles,
-                segmentInfos = infos,
+            streamTimelineIntoSink(
+                items = items,
+                infoMap = infoMap,
                 gain = gain,
                 targetSampleRate = aacSampleRate,
-                insertPauseBetweenSegments = insertPauseBetweenSegments,
+                insertPauseBetweenSpeech = insertPauseBetweenSpeech,
+                includeLeadTrailSilence = includeLeadTrailSilence,
                 sink = sink,
                 progressLabel = "M4A oluşturuluyor",
                 onStageProgress = onStageProgress
@@ -195,17 +315,53 @@ object OfflineAudioExporter {
         }
     }
 
-    private suspend fun inspectSegmentsAndComputeGain(
+    internal suspend fun encodeTimelineToAacPackets(
+        items: List<ExportAudioItem>,
+        packetsOutputFile: File,
+        insertPauseBetweenSpeech: Boolean = false,
+        includeLeadTrailSilence: Boolean = false,
+        onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
+    ): EncodedAacStreamResult? {
+        val audioFiles = items.filterIsInstance<ExportAudioItem.AudioFile>().map { it.file }
+        val gain: Double
+        val infoMap: Map<File, WavStreamInfo>
+        if (audioFiles.isEmpty()) {
+            infoMap = emptyMap()
+            gain = 1.0
+        } else {
+            val inspected = inspectFilesAndComputeGain(audioFiles)
+            infoMap = inspected.first
+            gain = inspected.second
+        }
+
+        val aacSampleRate = 44100
+        AacPacketSink(outputFile = packetsOutputFile, sampleRate = aacSampleRate).use { sink ->
+            streamTimelineIntoSink(
+                items = items,
+                infoMap = infoMap,
+                gain = gain,
+                targetSampleRate = aacSampleRate,
+                insertPauseBetweenSpeech = insertPauseBetweenSpeech,
+                includeLeadTrailSilence = includeLeadTrailSilence,
+                sink = sink,
+                progressLabel = "Video sesi kodlanıyor",
+                onStageProgress = onStageProgress
+            )
+            return sink.buildResult()
+        }
+    }
+
+    private suspend fun inspectFilesAndComputeGain(
         segmentFiles: List<File>
-    ): Pair<List<WavStreamInfo>, Double> {
+    ): Pair<Map<File, WavStreamInfo>, Double> {
         val rawBuffer = ByteArray(RAW_READ_BUFFER_BYTES)
-        val infos = ArrayList<WavStreamInfo>(segmentFiles.size)
+        val infoMap = LinkedHashMap<File, WavStreamInfo>(segmentFiles.size)
         var maxPeak = 0
 
         for (file in segmentFiles) {
             coroutineContext.ensureActive()
             val info = readWavStreamInfo(file)
-            infos.add(info)
+            infoMap[file] = info
             val filePeak = scanSegmentPeak(file, info, rawBuffer)
             if (filePeak > maxPeak) {
                 maxPeak = filePeak
@@ -221,7 +377,7 @@ object OfflineAudioExporter {
         } else {
             1.0
         }
-        return infos to gain
+        return infoMap to gain
     }
 
     internal fun readWavStreamInfo(file: File): WavStreamInfo {
@@ -360,12 +516,13 @@ object OfflineAudioExporter {
         return peak
     }
 
-    private suspend fun streamSegmentsIntoSink(
-        segmentFiles: List<File>,
-        segmentInfos: List<WavStreamInfo>,
+    private suspend fun streamTimelineIntoSink(
+        items: List<ExportAudioItem>,
+        infoMap: Map<File, WavStreamInfo>,
         gain: Double,
         targetSampleRate: Int,
-        insertPauseBetweenSegments: Boolean,
+        insertPauseBetweenSpeech: Boolean,
+        includeLeadTrailSilence: Boolean,
         sink: PcmOutputSink,
         progressLabel: String,
         onStageProgress: (String, Float) -> Unit
@@ -374,38 +531,50 @@ object OfflineAudioExporter {
         val srcStereoWindow = ShortArray(STREAM_WINDOW_FRAMES * 2)
         val outStereoBuffer = ShortArray(STREAM_BUFFER_FRAMES * 2)
 
-        // Add subtle leading/trailing silence so Bluetooth A2DP headphones don't clip the beginning when waking from idle
-        val leadFrames = ((targetSampleRate.toLong() * 350L) / 1000L).toInt()
-        val trailFrames = ((targetSampleRate.toLong() * 200L) / 1000L).toInt()
-        val pauseMs = if (insertPauseBetweenSegments) 280L else 60L
-        val pauseFrames = ((targetSampleRate.toLong() * pauseMs) / 1000L).toInt()
-
-        if (leadFrames > 0) {
-            sink.writeSilenceFrames(leadFrames)
+        if (includeLeadTrailSilence) {
+            val leadFrames = ((targetSampleRate.toLong() * 350L) / 1000L).toInt()
+            if (leadFrames > 0) sink.writeSilenceFrames(leadFrames)
         }
 
-        val total = segmentFiles.size
-        for (index in segmentFiles.indices) {
+        val pauseMs = if (insertPauseBetweenSpeech) 280L else 60L
+        val betweenSpeechPauseFrames = ((targetSampleRate.toLong() * pauseMs) / 1000L).toInt()
+
+        val total = items.size.coerceAtLeast(1)
+        for (index in items.indices) {
             coroutineContext.ensureActive()
-            streamSingleSegment(
-                file = segmentFiles[index],
-                info = segmentInfos[index],
-                gain = gain,
-                targetSampleRate = targetSampleRate,
-                rawReadBuffer = rawReadBuffer,
-                srcStereoWindow = srcStereoWindow,
-                outStereoBuffer = outStereoBuffer,
-                sink = sink
-            )
-            if (index < segmentFiles.lastIndex && pauseFrames > 0) {
-                sink.writeSilenceFrames(pauseFrames)
+            when (val item = items[index]) {
+                is ExportAudioItem.Silence -> {
+                    val silenceFrames = ((targetSampleRate.toLong() * item.durationMs.coerceAtLeast(0L)) / 1000L).toInt()
+                    if (silenceFrames > 0) {
+                        sink.writeSilenceFrames(silenceFrames)
+                    }
+                }
+
+                is ExportAudioItem.AudioFile -> {
+                    val info = infoMap.getValue(item.file)
+                    streamSingleSegment(
+                        file = item.file,
+                        info = info,
+                        gain = gain,
+                        targetSampleRate = targetSampleRate,
+                        rawReadBuffer = rawReadBuffer,
+                        srcStereoWindow = srcStereoWindow,
+                        outStereoBuffer = outStereoBuffer,
+                        sink = sink
+                    )
+                    val nextItem = items.getOrNull(index + 1)
+                    if (nextItem is ExportAudioItem.AudioFile && betweenSpeechPauseFrames > 0) {
+                        sink.writeSilenceFrames(betweenSpeechPauseFrames)
+                    }
+                }
             }
             val fraction = 0.74f + (0.20f * (index + 1).toFloat() / total.toFloat())
             onStageProgress("$progressLabel (${index + 1}/$total)...", fraction)
         }
 
-        if (trailFrames > 0) {
-            sink.writeSilenceFrames(trailFrames)
+        if (includeLeadTrailSilence) {
+            val trailFrames = ((targetSampleRate.toLong() * 200L) / 1000L).toInt()
+            if (trailFrames > 0) sink.writeSilenceFrames(trailFrames)
         }
         sink.finish()
     }
@@ -722,9 +891,32 @@ object OfflineAudioExporter {
         }
     }
 
-    private class StreamingM4aSink(
-        private val outputFile: File,
-        private val sampleRate: Int
+    private fun createConfiguredAacEncoder(format: MediaFormat): MediaCodec {
+        val candidates = listOf(null, "c2.android.aac.encoder", "OMX.google.aac.encoder")
+        var lastError: Throwable? = null
+        for (name in candidates) {
+            var candidate: MediaCodec? = null
+            try {
+                candidate = if (name == null) {
+                    MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                } else {
+                    MediaCodec.createByCodecName(name)
+                }
+                candidate.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                candidate.start()
+                return candidate
+            } catch (t: Throwable) {
+                lastError = t
+                try {
+                    candidate?.release()
+                } catch (_: Exception) {}
+            }
+        }
+        throw IllegalStateException("AAC kodlayıcı başlatılamadı: ${lastError?.localizedMessage}", lastError)
+    }
+
+    private open class BaseAacEncoderSink(
+        protected val sampleRate: Int
     ) : PcmOutputSink {
 
         private val aacChannels = 2
@@ -739,27 +931,26 @@ object OfflineAudioExporter {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(16384, aacFrameBytes * 2))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+            }
         }
 
-        private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
-            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            start()
-        }
-
+        private var codec: MediaCodec? = createConfiguredAacEncoder(format)
         private val byteScratch = ByteArray(STREAM_BUFFER_FRAMES * 2 * 2)
         private val silenceShorts = ShortArray(STREAM_BUFFER_FRAMES * 2)
         private val bufferInfo = MediaCodec.BufferInfo()
-        private val writeBufferInfo = MediaCodec.BufferInfo()
-
-        private var muxer: MediaMuxer? = null
-        private var trackIndex = -1
-        private var muxerStarted = false
-        private var stopAttempted = false
-        private var wroteSample = false
         private var lastPtsUs = -1L
         private var totalSamplesFed = 0L
+        protected var capturedOutputFormat: MediaFormat? = null
+        protected var wroteSample = false
         private var finished = false
         private var closed = false
+
+        protected open fun onOutputFormatReady(outputFormat: MediaFormat) {}
+        protected open fun onEncodedSample(bytes: ByteArray, ptsUs: Long) {}
+        protected open fun onFinishContainer() {}
+        protected open fun onCloseContainer() {}
 
         override fun writeStereoPcm(samples: ShortArray, sampleCount: Int) {
             var sampleOffset = 0
@@ -782,11 +973,12 @@ object OfflineAudioExporter {
         }
 
         private fun feedRawBytes(bytes: ByteArray, byteCount: Int) {
+            val activeCodec = codec ?: throw IllegalStateException("AAC kodlayıcı kapalı")
             var offset = 0
             while (offset < byteCount) {
-                val inputIndex = codec.dequeueInputBuffer(10_000)
+                val inputIndex = activeCodec.dequeueInputBuffer(10_000)
                 if (inputIndex >= 0) {
-                    val inputBuffer = codec.getInputBuffer(inputIndex)
+                    val inputBuffer = activeCodec.getInputBuffer(inputIndex)
                     if (inputBuffer != null) {
                         inputBuffer.clear()
                         val maxAvail = minOf(
@@ -797,7 +989,7 @@ object OfflineAudioExporter {
                         if (chunkLen > 0) {
                             inputBuffer.put(bytes, offset, chunkLen)
                             val ptsUs = (totalSamplesFed * 1_000_000L) / sampleRate
-                            codec.queueInputBuffer(inputIndex, 0, chunkLen, ptsUs, 0)
+                            activeCodec.queueInputBuffer(inputIndex, 0, chunkLen, ptsUs, 0)
                             offset += chunkLen
                             totalSamplesFed += chunkLen / bytesPerFrame
                         } else {
@@ -805,52 +997,41 @@ object OfflineAudioExporter {
                         }
                     }
                 }
-                drainEncoder(endOfStream = false)
+                drainEncoder(activeCodec, endOfStream = false)
             }
         }
 
-        private fun drainEncoder(endOfStream: Boolean) {
+        private fun drainEncoder(activeCodec: MediaCodec, endOfStream: Boolean) {
             var idleOutputLoopsAfterInputDone = 0
             while (true) {
-                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000 else 0)
+                val outputIndex = activeCodec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000 else 0)
                 if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     if (!endOfStream) break
                     idleOutputLoopsAfterInputDone++
                     if (idleOutputLoopsAfterInputDone > 500) break
                 } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     idleOutputLoopsAfterInputDone = 0
-                    if (!muxerStarted) {
-                        val newMuxer = MediaMuxer(
-                            outputFile.absolutePath,
-                            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-                        )
-                        trackIndex = newMuxer.addTrack(codec.outputFormat)
-                        newMuxer.start()
-                        muxer = newMuxer
-                        muxerStarted = true
-                    }
+                    val fmt = activeCodec.outputFormat
+                    capturedOutputFormat = fmt
+                    onOutputFormatReady(fmt)
                 } else if (outputIndex >= 0) {
                     idleOutputLoopsAfterInputDone = 0
-                    val encodedData = codec.getOutputBuffer(outputIndex)
+                    val encodedData = activeCodec.getOutputBuffer(outputIndex)
                     val isCodecConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                     val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
 
-                    if (encodedData != null && !isCodecConfig && bufferInfo.size > 0 && muxerStarted && muxer != null) {
+                    if (encodedData != null && !isCodecConfig && bufferInfo.size > 0) {
                         encodedData.position(bufferInfo.offset)
                         encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                        val payload = ByteArray(bufferInfo.size)
+                        encodedData.get(payload)
                         val safePts = maxOf(lastPtsUs + 1L, bufferInfo.presentationTimeUs)
                         lastPtsUs = safePts
-                        writeBufferInfo.set(
-                            bufferInfo.offset,
-                            bufferInfo.size,
-                            safePts,
-                            bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME
-                        )
-                        muxer?.writeSampleData(trackIndex, encodedData, writeBufferInfo)
+                        onEncodedSample(payload, safePts)
                         wroteSample = true
                     }
 
-                    codec.releaseOutputBuffer(outputIndex, false)
+                    activeCodec.releaseOutputBuffer(outputIndex, false)
                     if (isEos) break
                 }
             }
@@ -860,52 +1041,124 @@ object OfflineAudioExporter {
             if (finished) return
             finished = true
 
-            var eosQueued = false
-            for (attempt in 0 until 200) {
-                val inputIndex = codec.dequeueInputBuffer(10_000)
-                if (inputIndex >= 0) {
-                    val ptsUs = (totalSamplesFed * 1_000_000L) / sampleRate
-                    codec.queueInputBuffer(
-                        inputIndex,
-                        0,
-                        0,
-                        ptsUs,
-                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                    )
-                    eosQueued = true
-                    break
+            val activeCodec = codec
+            if (activeCodec != null) {
+                try {
+                    var eosQueued = false
+                    for (attempt in 0 until 200) {
+                        val inputIndex = activeCodec.dequeueInputBuffer(10_000)
+                        if (inputIndex >= 0) {
+                            val ptsUs = (totalSamplesFed * 1_000_000L) / sampleRate
+                            activeCodec.queueInputBuffer(
+                                inputIndex,
+                                0,
+                                0,
+                                ptsUs,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            eosQueued = true
+                            break
+                        }
+                        drainEncoder(activeCodec, endOfStream = false)
+                    }
+                    if (eosQueued) {
+                        drainEncoder(activeCodec, endOfStream = true)
+                    }
+                } finally {
+                    releaseCodecSafely()
                 }
-                drainEncoder(endOfStream = false)
-            }
-            if (eosQueued) {
-                drainEncoder(endOfStream = true)
             }
 
-            if (!muxerStarted || !wroteSample) {
-                throw IllegalStateException("M4A ses parçası yazılamadı")
+            if (capturedOutputFormat == null || !wroteSample) {
+                throw IllegalStateException("AAC ses parçası kodlanamadı")
             }
+            onFinishContainer()
+        }
 
-            stopAttempted = true
-            muxer?.stop()
+        private fun releaseCodecSafely() {
+            val activeCodec = codec ?: return
+            codec = null
+            try {
+                activeCodec.stop()
+            } catch (_: Exception) {}
+            try {
+                activeCodec.release()
+            } catch (_: Exception) {}
         }
 
         override fun close() {
             if (closed) return
             closed = true
-            try {
-                codec.stop()
-            } catch (_: Exception) {}
-            try {
-                codec.release()
-            } catch (_: Exception) {}
-            if (muxerStarted && wroteSample && !stopAttempted) {
+            releaseCodecSafely()
+            onCloseContainer()
+        }
+    }
+
+    private class StreamingM4aSink(
+        outputFile: File,
+        sampleRate: Int
+    ) : BaseAacEncoderSink(sampleRate) {
+
+        private val muxer = Mp4BoxMuxer(outputFile = outputFile, isAudioOnlyM4a = true)
+
+        override fun onOutputFormatReady(outputFormat: MediaFormat) {
+            muxer.configureAudioTrack(
+                format = outputFormat,
+                fallbackSampleRate = sampleRate,
+                fallbackChannels = 2
+            )
+        }
+
+        override fun onEncodedSample(bytes: ByteArray, ptsUs: Long) {
+            muxer.writeAudioSample(bytes, ptsUs)
+        }
+
+        override fun onFinishContainer() {
+            muxer.finish()
+        }
+
+        override fun onCloseContainer() {
+            muxer.close()
+        }
+    }
+
+    private class AacPacketSink(
+        outputFile: File,
+        sampleRate: Int
+    ) : BaseAacEncoderSink(sampleRate) {
+
+        private val dos = DataOutputStream(BufferedOutputStream(FileOutputStream(outputFile), RAW_READ_BUFFER_BYTES))
+        private var packetCount = 0
+        private var streamClosed = false
+
+        override fun onEncodedSample(bytes: ByteArray, ptsUs: Long) {
+            dos.writeLong(ptsUs)
+            dos.writeInt(bytes.size)
+            dos.write(bytes)
+            packetCount++
+        }
+
+        override fun onFinishContainer() {
+            if (!streamClosed) {
+                streamClosed = true
+                dos.flush()
+                dos.close()
+            }
+        }
+
+        override fun onCloseContainer() {
+            if (!streamClosed) {
+                streamClosed = true
                 try {
-                    muxer?.stop()
+                    dos.close()
                 } catch (_: Exception) {}
             }
-            try {
-                muxer?.release()
-            } catch (_: Exception) {}
+        }
+
+        fun buildResult(): EncodedAacStreamResult? {
+            val fmt = capturedOutputFormat ?: return null
+            if (packetCount <= 0) return null
+            return EncodedAacStreamResult(outputFormat = fmt, packetCount = packetCount)
         }
     }
 
@@ -1158,7 +1411,7 @@ object OfflineAudioExporter {
         }
     }
 
-    private fun saveFileToDestination(
+    internal fun saveFileToDestination(
         context: Context,
         sourceFile: File,
         fileName: String,

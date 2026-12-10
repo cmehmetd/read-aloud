@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,17 +20,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Spellcheck
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,11 +65,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -426,16 +441,25 @@ fun ReadAloudBottomBar(
                 icon = Icons.Outlined.Description,
                 contentDescription = stringResource(R.string.cd_tab_document),
                 selected = activeTab == AppTab.DOCUMENT,
-                iconSize = 36.dp,
+                iconSize = 34.dp,
                 onClick = { onSelectTab(AppTab.DOCUMENT) },
                 testTag = "nav_tab_document",
+                modifier = Modifier.weight(1f)
+            )
+            BottomNavIconItem(
+                icon = Icons.Outlined.Movie,
+                contentDescription = stringResource(R.string.cd_tab_video),
+                selected = activeTab == AppTab.VIDEO,
+                iconSize = 34.dp,
+                onClick = { onSelectTab(AppTab.VIDEO) },
+                testTag = "nav_tab_video",
                 modifier = Modifier.weight(1f)
             )
             BottomNavIconItem(
                 icon = Icons.Outlined.Headphones,
                 contentDescription = stringResource(R.string.cd_tab_player),
                 selected = activeTab == AppTab.PLAYER,
-                iconSize = 36.dp,
+                iconSize = 34.dp,
                 onClick = { onSelectTab(AppTab.PLAYER) },
                 testTag = "nav_tab_player",
                 modifier = Modifier.weight(1f)
@@ -444,7 +468,7 @@ fun ReadAloudBottomBar(
                 icon = Icons.Outlined.Settings,
                 contentDescription = stringResource(R.string.cd_tab_settings),
                 selected = activeTab == AppTab.SETTINGS,
-                iconSize = 38.dp,
+                iconSize = 36.dp,
                 onClick = { onSelectTab(AppTab.SETTINGS) },
                 testTag = "nav_tab_settings",
                 modifier = Modifier.weight(1f)
@@ -747,6 +771,499 @@ private fun VoiceOptionRow(
                         },
                         modifier = Modifier.size(22.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+fun applySsmlInsertion(
+    current: TextFieldValue,
+    buildSnippet: (selectedText: String?) -> String
+): TextFieldValue {
+    val text = current.text
+    val start = current.selection.min.coerceIn(0, text.length)
+    val end = current.selection.max.coerceIn(start, text.length)
+    val selected = if (end > start) text.substring(start, end) else null
+    val snippet = buildSnippet(selected)
+    val before = text.substring(0, start)
+    val after = text.substring(end)
+    val needsLeadingSpace = selected == null && before.isNotEmpty() && !before.last().isWhitespace()
+    val needsTrailingSpace = selected == null && after.isNotEmpty() && !after.first().isWhitespace()
+    val inserted = buildString {
+        if (needsLeadingSpace) append(' ')
+        append(snippet)
+        if (needsTrailingSpace) append(' ')
+    }
+    val newText = before + inserted + after
+    val newCursor = before.length + inserted.length
+    return TextFieldValue(
+        text = newText,
+        selection = TextRange(newCursor)
+    )
+}
+
+private enum class SsmlPromptDialogMode {
+    EMPHASIS,
+    SLOW,
+    FAST,
+    PITCH_HIGH,
+    PITCH_LOW,
+    SPELL,
+    ALIAS
+}
+
+@Composable
+fun SsmlQuickActionBar(
+    textFieldValue: TextFieldValue,
+    onApplyTextFieldValue: (TextFieldValue) -> Unit,
+    tagPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    var showPauseMenu by remember { mutableStateOf(false) }
+    var showPitchMenu by remember { mutableStateOf(false) }
+    var activeDialog by remember { mutableStateOf<SsmlPromptDialogMode?>(null) }
+
+    val selectedText = remember(textFieldValue) {
+        val t = textFieldValue.text
+        val start = textFieldValue.selection.min.coerceIn(0, t.length)
+        val end = textFieldValue.selection.max.coerceIn(start, t.length)
+        if (end > start) t.substring(start, end) else null
+    }
+
+    fun wrapOrOpenDialog(mode: SsmlPromptDialogMode, wrap: (String) -> String) {
+        val sel = selectedText?.trim()
+        if (!sel.isNullOrEmpty()) {
+            onApplyTextFieldValue(applySsmlInsertion(textFieldValue) { wrap(sel) })
+        } else {
+            activeDialog = mode
+        }
+    }
+
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 1. Duraklama Ekle (dropdown menu with ready durations)
+        Box {
+            SsmlActionChip(
+                icon = Icons.Outlined.Timer,
+                label = stringResource(R.string.label_ssml_pause_add),
+                onClick = { showPauseMenu = true },
+                testTag = "${tagPrefix}_ssml_pause_button"
+            )
+            DropdownMenu(
+                expanded = showPauseMenu,
+                onDismissRequest = { showPauseMenu = false },
+                modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                listOf(
+                    stringResource(R.string.label_ssml_pause_short) to "<break time=\"500ms\"/>",
+                    stringResource(R.string.label_ssml_pause_1s) to "<break time=\"1s\"/>",
+                    stringResource(R.string.label_ssml_pause_2s) to "<break time=\"2s\"/>",
+                    stringResource(R.string.label_ssml_pause_3s) to "<break time=\"3s\"/>"
+                ).forEach { (label, tag) ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = label,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        },
+                        onClick = {
+                            showPauseMenu = false
+                            onApplyTextFieldValue(applySsmlInsertion(textFieldValue) { tag })
+                        }
+                    )
+                }
+            }
+        }
+
+        // 2. Vurgu Ekle
+        SsmlActionChip(
+            icon = Icons.Outlined.RecordVoiceOver,
+            label = stringResource(R.string.label_ssml_emphasis_add),
+            onClick = {
+                wrapOrOpenDialog(SsmlPromptDialogMode.EMPHASIS) { content ->
+                    "<emphasis level=\"strong\">$content</emphasis>"
+                }
+            },
+            testTag = "${tagPrefix}_ssml_emphasis_button"
+        )
+
+        // 3. Yavaşlat
+        SsmlActionChip(
+            icon = Icons.Outlined.Speed,
+            label = stringResource(R.string.label_ssml_slow),
+            onClick = {
+                wrapOrOpenDialog(SsmlPromptDialogMode.SLOW) { content ->
+                    "<prosody rate=\"slow\">$content</prosody>"
+                }
+            },
+            testTag = "${tagPrefix}_ssml_slow_button"
+        )
+
+        // 4. Hızlandır
+        SsmlActionChip(
+            icon = Icons.Outlined.FastForward,
+            label = stringResource(R.string.label_ssml_fast),
+            onClick = {
+                wrapOrOpenDialog(SsmlPromptDialogMode.FAST) { content ->
+                    "<prosody rate=\"fast\">$content</prosody>"
+                }
+            },
+            testTag = "${tagPrefix}_ssml_fast_button"
+        )
+
+        // 5. Ses Tonu
+        Box {
+            SsmlActionChip(
+                icon = Icons.Outlined.Tune,
+                label = stringResource(R.string.label_ssml_pitch),
+                onClick = { showPitchMenu = true },
+                testTag = "${tagPrefix}_ssml_pitch_button"
+            )
+            DropdownMenu(
+                expanded = showPitchMenu,
+                onDismissRequest = { showPitchMenu = false },
+                modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.label_ssml_pitch_high),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    },
+                    onClick = {
+                        showPitchMenu = false
+                        wrapOrOpenDialog(SsmlPromptDialogMode.PITCH_HIGH) { content ->
+                            "<prosody pitch=\"+15%\">$content</prosody>"
+                        }
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.label_ssml_pitch_low),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    },
+                    onClick = {
+                        showPitchMenu = false
+                        wrapOrOpenDialog(SsmlPromptDialogMode.PITCH_LOW) { content ->
+                            "<prosody pitch=\"-15%\">$content</prosody>"
+                        }
+                    }
+                )
+            }
+        }
+
+        // 6. Okunuş (Alias)
+        SsmlActionChip(
+            icon = Icons.Outlined.TextFields,
+            label = stringResource(R.string.label_ssml_alias),
+            onClick = { activeDialog = SsmlPromptDialogMode.ALIAS },
+            testTag = "${tagPrefix}_ssml_alias_button"
+        )
+
+        // 7. Harf Kodla
+        SsmlActionChip(
+            icon = Icons.Outlined.Spellcheck,
+            label = stringResource(R.string.label_ssml_spell),
+            onClick = {
+                wrapOrOpenDialog(SsmlPromptDialogMode.SPELL) { content ->
+                    "<say-as interpret-as=\"characters\">$content</say-as>"
+                }
+            },
+            testTag = "${tagPrefix}_ssml_spell_button"
+        )
+    }
+
+    activeDialog?.let { mode ->
+        if (mode == SsmlPromptDialogMode.ALIAS) {
+            SsmlAliasInputDialog(
+                initialWritten = selectedText.orEmpty(),
+                onConfirm = { written, spoken ->
+                    val safeWritten = written.trim()
+                    val safeSpoken = spoken.trim()
+                    if (safeWritten.isNotEmpty() && safeSpoken.isNotEmpty()) {
+                        onApplyTextFieldValue(
+                            applySsmlInsertion(textFieldValue) {
+                                "<sub alias=\"$safeSpoken\">$safeWritten</sub>"
+                            }
+                        )
+                    }
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null }
+            )
+        } else {
+            val (titleRes, promptRes, tagBuilder) = when (mode) {
+                SsmlPromptDialogMode.EMPHASIS -> Triple(
+                    R.string.label_ssml_emphasis_add,
+                    R.string.label_ssml_text_prompt_emphasis
+                ) { txt: String -> "<emphasis level=\"strong\">$txt</emphasis>" }
+
+                SsmlPromptDialogMode.SLOW -> Triple(
+                    R.string.label_ssml_slow,
+                    R.string.label_ssml_text_prompt_slow
+                ) { txt: String -> "<prosody rate=\"slow\">$txt</prosody>" }
+
+                SsmlPromptDialogMode.FAST -> Triple(
+                    R.string.label_ssml_fast,
+                    R.string.label_ssml_text_prompt_fast
+                ) { txt: String -> "<prosody rate=\"fast\">$txt</prosody>" }
+
+                SsmlPromptDialogMode.PITCH_HIGH -> Triple(
+                    R.string.label_ssml_pitch_high,
+                    R.string.label_ssml_text_prompt_pitch
+                ) { txt: String -> "<prosody pitch=\"+15%\">$txt</prosody>" }
+
+                SsmlPromptDialogMode.PITCH_LOW -> Triple(
+                    R.string.label_ssml_pitch_low,
+                    R.string.label_ssml_text_prompt_pitch
+                ) { txt: String -> "<prosody pitch=\"-15%\">$txt</prosody>" }
+
+                SsmlPromptDialogMode.SPELL -> Triple(
+                    R.string.label_ssml_spell,
+                    R.string.label_ssml_text_prompt_spell
+                ) { txt: String -> "<say-as interpret-as=\"characters\">$txt</say-as>" }
+
+                SsmlPromptDialogMode.ALIAS -> Triple(
+                    R.string.label_ssml_alias,
+                    R.string.label_ssml_alias_written
+                ) { txt: String -> txt }
+            }
+
+            SsmlSingleTextInputDialog(
+                title = stringResource(titleRes),
+                hint = stringResource(promptRes),
+                onConfirm = { input ->
+                    val cleaned = input.trim()
+                    if (cleaned.isNotEmpty()) {
+                        onApplyTextFieldValue(
+                            applySsmlInsertion(textFieldValue) { tagBuilder(cleaned) }
+                        )
+                    }
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SsmlActionChip(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .height(36.dp)
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun SsmlSingleTextInputDialog(
+    title: String,
+    hint: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var value by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    BasicTextField(
+                        value = value,
+                        onValueChange = { value = it },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onBackground
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            if (value.isEmpty()) {
+                                Text(
+                                    text = hint,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(
+                            text = stringResource(R.string.label_cancel),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = { onConfirm(value) },
+                        enabled = value.isNotBlank()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.label_add),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SsmlAliasInputDialog(
+    initialWritten: String,
+    onConfirm: (written: String, spoken: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var written by remember(initialWritten) { mutableStateOf(initialWritten) }
+    var spoken by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.label_ssml_alias),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    BasicTextField(
+                        value = written,
+                        onValueChange = { written = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onBackground
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            if (written.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.label_ssml_alias_written),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    BasicTextField(
+                        value = spoken,
+                        onValueChange = { spoken = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onBackground
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            if (spoken.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.label_ssml_alias_spoken),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(
+                            text = stringResource(R.string.label_cancel),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = { onConfirm(written, spoken) },
+                        enabled = written.isNotBlank() && spoken.isNotBlank()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.label_add),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

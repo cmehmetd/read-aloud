@@ -13,6 +13,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.view.SurfaceHolder
 import com.example.model.AudioTrackItem
 import com.example.model.PlayerPlaybackState
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,7 @@ class InAppAudioPlayer(context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     private var progressJob: Job? = null
     private var activeFocusRequest: AudioFocusRequest? = null
+    private var videoSurfaceHolder: SurfaceHolder? = null
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
@@ -55,6 +57,21 @@ class InAppAudioPlayer(context: Context) {
 
     private val _playbackState = MutableStateFlow(PlayerPlaybackState())
     val playbackState: StateFlow<PlayerPlaybackState> = _playbackState.asStateFlow()
+
+    fun setVideoSurfaceHolder(holder: SurfaceHolder?) {
+        videoSurfaceHolder = holder
+        val player = mediaPlayer ?: return
+        try {
+            if (holder != null && holder.surface?.isValid == true) {
+                player.setDisplay(holder)
+                player.setScreenOnWhilePlaying(true)
+            } else {
+                player.setDisplay(null)
+                player.setScreenOnWhilePlaying(false)
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     fun playTrack(
         track: AudioTrackItem,
@@ -71,6 +88,13 @@ class InAppAudioPlayer(context: Context) {
         val player = MediaPlayer()
         try {
             player.setAudioAttributes(mediaAttributes)
+            if (track.isVideo) {
+                val holder = videoSurfaceHolder
+                if (holder != null && holder.surface?.isValid == true) {
+                    player.setDisplay(holder)
+                    player.setScreenOnWhilePlaying(true)
+                }
+            }
             player.setDataSource(appContext, uri)
             player.setOnPreparedListener { prepared ->
                 val speed = _playbackState.value.playbackSpeed
@@ -195,6 +219,14 @@ class InAppAudioPlayer(context: Context) {
         }
     }
 
+    fun stopIfVideoLoaded() {
+        if (_playbackState.value.currentTrack?.isVideo == true) {
+            stop()
+        } else {
+            pause()
+        }
+    }
+
     fun release() {
         releasePlayerInternal()
     }
@@ -241,6 +273,9 @@ class InAppAudioPlayer(context: Context) {
         progressJob = null
         abandonAudioFocus()
         mediaPlayer?.let { player ->
+            try {
+                player.setDisplay(null)
+            } catch (_: Exception) {}
             try {
                 if (player.isPlaying) player.stop()
             } catch (_: Exception) {}
@@ -316,11 +351,13 @@ class InAppAudioPlayer(context: Context) {
                             val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
                             val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
                             val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                            val isVideo = mime.startsWith("video/") ||
+                                name.endsWith(".mp4", ignoreCase = true)
                             val isAudio = mime.startsWith("audio/") ||
                                 name.endsWith(".m4a", ignoreCase = true) ||
                                 name.endsWith(".wav", ignoreCase = true) ||
                                 name.endsWith(".mp3", ignoreCase = true)
-                            if (!isAudio || name.isBlank()) continue
+                            if ((!isAudio && !isVideo) || name.isBlank()) continue
 
                             val modified = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
                             val sizeBytes = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
@@ -340,7 +377,8 @@ class InAppAudioPlayer(context: Context) {
                                         uriString = uriStr,
                                         title = name,
                                         subtitle = sub,
-                                        isUserDeletable = true
+                                        isUserDeletable = true,
+                                        isVideo = isVideo
                                     )
                                 )
                             }
@@ -389,6 +427,7 @@ class InAppAudioPlayer(context: Context) {
                             val uriStr = uri.toString()
                             if (seenUris.add(uriStr)) {
                                 val ext = name.substringAfterLast('.', "").uppercase()
+                                val isVideo = ext == "MP4"
                                 val dateStr = if (modMs > 0L) dateFormat.format(Date(modMs)) else ""
                                 val sizeStr = formatFileSize(sizeBytes)
                                 val sub = listOfNotNull(
@@ -401,7 +440,8 @@ class InAppAudioPlayer(context: Context) {
                                         uriString = uriStr,
                                         title = name,
                                         subtitle = sub,
-                                        isUserDeletable = true
+                                        isUserDeletable = true,
+                                        isVideo = isVideo
                                     )
                                 )
                             }
@@ -415,7 +455,13 @@ class InAppAudioPlayer(context: Context) {
                     "ReadAloud"
                 )
                 fallbackDir.listFiles()
-                    ?.filter { it.isFile && (it.name.endsWith(".wav", true) || it.name.endsWith(".m4a", true)) }
+                    ?.filter {
+                        it.isFile && (
+                            it.name.endsWith(".wav", true) ||
+                                it.name.endsWith(".m4a", true) ||
+                                it.name.endsWith(".mp4", true)
+                            )
+                    }
                     ?.sortedByDescending { it.lastModified() }
                     ?.forEach { file ->
                         val uriStr = Uri.fromFile(file).toString()
@@ -428,7 +474,8 @@ class InAppAudioPlayer(context: Context) {
                                     uriString = uriStr,
                                     title = file.name,
                                     subtitle = "$ext • $sizeStr • $dateStr",
-                                    isUserDeletable = true
+                                    isUserDeletable = true,
+                                    isVideo = ext == "MP4"
                                 )
                             )
                         }
@@ -439,8 +486,9 @@ class InAppAudioPlayer(context: Context) {
         }
 
         fun buildTrackFromPickedUri(context: Context, uri: Uri): AudioTrackItem {
-            var name = uri.lastPathSegment?.substringAfterLast('/') ?: "Ses Dosyası"
+            var name = uri.lastPathSegment?.substringAfterLast('/') ?: "Medya Dosyası"
             var sizeBytes = 0L
+            val mime = context.contentResolver.getType(uri).orEmpty()
             try {
                 context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     if (cursor.moveToFirst()) {
@@ -456,7 +504,8 @@ class InAppAudioPlayer(context: Context) {
                 }
             } catch (_: Exception) {
             }
-            val ext = name.substringAfterLast('.', "SES").uppercase()
+            val ext = name.substringAfterLast('.', "MEDYA").uppercase()
+            val isVideo = mime.startsWith("video/") || ext == "MP4"
             val sizeStr = formatFileSize(sizeBytes)
             val sub = listOfNotNull(
                 ext.takeIf { it.isNotBlank() },
@@ -466,7 +515,8 @@ class InAppAudioPlayer(context: Context) {
                 uriString = uri.toString(),
                 title = name,
                 subtitle = sub,
-                isUserDeletable = false
+                isUserDeletable = false,
+                isVideo = isVideo
             )
         }
 

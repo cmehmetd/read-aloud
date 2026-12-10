@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,6 +9,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +27,7 @@ import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.Stop
@@ -35,6 +40,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,12 +49,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.model.AudioTrackItem
 import com.example.model.ReadAloudUiState
@@ -69,8 +77,15 @@ fun PlayerScreen(
     onSkipBy: (Long) -> Unit,
     onStopClick: () -> Unit,
     onSpeedChange: (Float) -> Unit,
+    onAttachVideoSurface: (SurfaceHolder?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    DisposableEffect(Unit) {
+        onDispose {
+            onAttachVideoSurface(null)
+        }
+    }
+
     val playerState = uiState.playerState
     val currentTrack = playerState.currentTrack
     val durationMs = playerState.durationMs.coerceAtLeast(0L)
@@ -188,6 +203,45 @@ fun PlayerScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (currentTrack?.isVideo == true) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(188.dp)
+                        .background(Color.Black)
+                        .testTag("player_video_surface_box"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        onAttachVideoSurface(holder)
+                                    }
+
+                                    override fun surfaceChanged(
+                                        holder: SurfaceHolder,
+                                        format: Int,
+                                        width: Int,
+                                        height: Int
+                                    ) {
+                                        onAttachVideoSurface(holder)
+                                    }
+
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        onAttachVideoSurface(null)
+                                    }
+                                })
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                    )
+                }
             }
 
             // Seek slider + time indicators
@@ -440,6 +494,8 @@ fun PlayerScreen(
                                         Icons.Filled.Pause
                                     } else if (isActive) {
                                         Icons.Filled.PlayArrow
+                                    } else if (track.isVideo) {
+                                        Icons.Outlined.Movie
                                     } else {
                                         Icons.Outlined.AudioFile
                                     },

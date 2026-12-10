@@ -5,12 +5,34 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.example.model.AudioFormat
 import com.example.model.ExportProgressState
+import com.example.video.MarkdownVideoScript
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+sealed interface BackgroundExportJob {
+    data class AudioJob(
+        val segments: List<Pair<String?, String>>,
+        val format: AudioFormat,
+        val saveTreeUriString: String?,
+        val filePrefix: String,
+        val insertPauseBetweenSegments: Boolean,
+        val speechRate: Float,
+        val speechPitch: Float
+    ) : BackgroundExportJob
+
+    data class VideoJob(
+        val script: MarkdownVideoScript,
+        val fallbackVoiceName: String?,
+        val saveTreeUriString: String?,
+        val filePrefix: String,
+        val speechRate: Float,
+        val speechPitch: Float
+    ) : BackgroundExportJob
+}
 
 data class AudioExportRequest(
     val segments: List<Pair<String?, String>>,
@@ -28,7 +50,7 @@ object AudioExportCoordinator {
     private var ttsManagerInstance: OfflineTtsManager? = null
 
     @Volatile
-    private var pendingRequest: AudioExportRequest? = null
+    private var pendingJob: BackgroundExportJob? = null
 
     private val _exportProgress = MutableStateFlow(ExportProgressState())
     val exportProgress: StateFlow<ExportProgressState> = _exportProgress.asStateFlow()
@@ -48,13 +70,41 @@ object AudioExportCoordinator {
     }
 
     fun startBackgroundExport(context: Context, request: AudioExportRequest): Boolean {
+        return startBackgroundJob(
+            context = context,
+            job = BackgroundExportJob.AudioJob(
+                segments = request.segments,
+                format = request.format,
+                saveTreeUriString = request.saveTreeUriString,
+                filePrefix = request.filePrefix,
+                insertPauseBetweenSegments = request.insertPauseBetweenSegments,
+                speechRate = request.speechRate,
+                speechPitch = request.speechPitch
+            ),
+            initialStatus = "Arka planda ses hazırlanıyor..."
+        )
+    }
+
+    fun startBackgroundVideoExport(context: Context, job: BackgroundExportJob.VideoJob): Boolean {
+        return startBackgroundJob(
+            context = context,
+            job = job,
+            initialStatus = "Arka planda video hazırlanıyor..."
+        )
+    }
+
+    private fun startBackgroundJob(
+        context: Context,
+        job: BackgroundExportJob,
+        initialStatus: String
+    ): Boolean {
         if (_exportProgress.value.isExporting) {
             return false
         }
-        pendingRequest = request
+        pendingJob = job
         _exportProgress.value = ExportProgressState(
             isExporting = true,
-            statusText = "Arka planda ses hazırlanıyor...",
+            statusText = initialStatus,
             progress = 0.05f
         )
         val intent = Intent(context.applicationContext, AudioExportService::class.java)
@@ -62,10 +112,10 @@ object AudioExportCoordinator {
         return true
     }
 
-    internal fun consumePendingRequest(): AudioExportRequest? {
-        val req = pendingRequest
-        pendingRequest = null
-        return req
+    internal fun consumePendingJob(): BackgroundExportJob? {
+        val job = pendingJob
+        pendingJob = null
+        return job
     }
 
     internal fun updateProgress(statusText: String, progress: Float) {

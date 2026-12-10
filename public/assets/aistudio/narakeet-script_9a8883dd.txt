@@ -1,0 +1,60 @@
+---
+background: ukulele-1 0.5 fade-in fade-out
+voice: rodney
+size: 720p
+transition: crossfade 0.1
+---
+
+Welcome to Narakeet!
+
+(pause: 1)
+
+```
+Welcome to Narakeet!
+```
+
+---
+
+(font-size: 30)
+
+```
+Create narrated videos quickly!
+```
+
+Upload your images, audio or video files, and Narakeet will turn them into a video. 
+
+---
+
+```md
+# It's great for
+
+* screencasts
+* tutorials
+* demos
+* announcements
+```
+
+Narakeet automates all the dull video editing tasks,
+so you can focus on the content. 
+
+---
+
+```md
+* resize and fit images and videos
+* synchronise picture with audio
+* generate narration from text
+* show text over images or video clips
+```
+
+It will automatically speed up or slow down the video to match the audio narration,
+resize images and videos to fit the output format,
+and even create a life-like audio track.
+
+---
+
+(pause: 3)
+
+```md
+# www.narakeet.com
+```
+

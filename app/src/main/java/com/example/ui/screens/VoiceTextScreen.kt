@@ -23,20 +23,29 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.audio.SsmlParser
 import com.example.model.ReadAloudUiState
 import com.example.ui.components.ExportProgressBanner
 import com.example.ui.components.PlayStopCornerButton
 import com.example.ui.components.ProsodySlidersSection
+import com.example.ui.components.SsmlQuickActionBar
 import com.example.ui.components.VoiceTopBar
 
 @Composable
@@ -55,6 +64,18 @@ fun VoiceTextScreen(
     modifier: Modifier = Modifier
 ) {
     val clipboardManager = LocalClipboardManager.current
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(uiState.inputText)) }
+    LaunchedEffect(uiState.inputText) {
+        if (textFieldValue.text != uiState.inputText) {
+            textFieldValue = TextFieldValue(
+                text = uiState.inputText,
+                selection = TextRange(uiState.inputText.length)
+            )
+        }
+    }
+    val isSsmlActive = remember(uiState.inputText) {
+        SsmlParser.containsSsml(uiState.inputText)
+    }
 
     Column(
         modifier = modifier
@@ -148,8 +169,13 @@ fun VoiceTextScreen(
         ) {
             val scrollState = rememberScrollState()
             BasicTextField(
-                value = uiState.inputText,
-                onValueChange = onTextChange,
+                value = textFieldValue,
+                onValueChange = { updated ->
+                    textFieldValue = updated
+                    if (updated.text != uiState.inputText) {
+                        onTextChange(updated.text)
+                    }
+                },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 17.sp
@@ -157,11 +183,11 @@ fun VoiceTextScreen(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 52.dp)
+                    .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 58.dp)
                     .verticalScroll(scrollState)
                     .testTag("text_input_field"),
                 decorationBox = { innerTextField ->
-                    if (uiState.inputText.isEmpty()) {
+                    if (textFieldValue.text.isEmpty()) {
                         Text(
                             text = stringResource(R.string.enter_text_hint),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -175,16 +201,41 @@ fun VoiceTextScreen(
                 }
             )
 
+            if (isSsmlActive) {
+                Text(
+                    text = stringResource(R.string.label_ssml_active),
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp, end = 10.dp)
+                        .testTag("text_ssml_active_badge")
+                )
+            }
+
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(6.dp),
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                SsmlQuickActionBar(
+                    textFieldValue = textFieldValue,
+                    onApplyTextFieldValue = { updated ->
+                        textFieldValue = updated
+                        onTextChange(updated.text)
+                    },
+                    tagPrefix = "text",
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
                 IconButton(
                     onClick = {
                         val pasted = clipboardManager.getText()?.text
                         if (!pasted.isNullOrBlank()) {
+                            textFieldValue = TextFieldValue(pasted, TextRange(pasted.length))
                             onTextChange(pasted)
                         }
                     },

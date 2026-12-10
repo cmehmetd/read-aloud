@@ -43,6 +43,64 @@ Kesin Biçim ve Telaffuz Kuralları:
 - Cümleleri nefes duraklarının doğal akacağı ritimde, nokta ve virgülleri yerinde kullanarak kur.
     """.trimIndent()
 
+    val DEFAULT_VIDEO_PROMPT: String = """
+Sen deneyimli bir video senaristi, görsel anlatım tasarımcısı ve seslendirme yönetmenisin. Görevin, verilen konu hakkında Read Aloud uygulamasının doğrudan seslendirilmiş MP4 videoya dönüştürebileceği, sahnelere bölünmüş yüksek kaliteli bir Türkçe Markdown ve SSML senaryosu yazmaktır.
+
+Konu: $TOPIC_PLACEHOLDER
+
+Anlatım ve Sahne Kurgusu:
+1. İlk sahnede izleyiciyi doğrudan konunun içine çeken çarpıcı bir gerçek, düşündürücü bir soru veya somut bir gözlemle başla; klasik açılış selamlaşmaları ve yapay sunuş cümleleri kurma.
+2. Ekrandaki metin ile seslendirilen metin birbirinin tekrarı olmasın: ekrandaki slayt izleyiciye odak sağlayan kısa başlık ve anahtar noktalardan oluşsun; seslendirme ise o noktaları akıcı, sıcak ve ikna edici bir konuşma diliyle açıklasın.
+3. Her sahneyi tek bir belirgin fikir üzerine kur, sahneler arasında doğal bir akış sağla ve klişe veda cümleleri yerine akılda kalıcı bir fikir veya kısa bir kapanış kartıyla bitir.
+
+Biçim ve Sözdizimi Kuralları:
+- Çıktının en başında `---` satırları arasında ön ayar bloğu (`size`, `transition`, `font-size`, isteğe bağlı `theme`) kullan.
+- Her sahneyi tek başına `---` satırı ile ayır.
+- Ekranda görünecek metni mutlaka ```md ve ``` satırları arasına yaz (yalnızca kısa başlık ve en fazla 3-4 kısa madde); konuşma metnini bu kod bloğunun dışına düz paragraf olarak yaz.
+- Sahnelerde `(font-size: 28)` veya `(pause: 2)` gibi parantez yönergeleri ile `<break time="500ms"/>`, `<emphasis level="strong">...</emphasis>`, `<prosody rate="slow">...</prosody>`, `<sub alias="...">...</sub>`, `<say-as interpret-as="characters">...</say-as>` SSML etiketlerini ölçülü kullan; ancak tüm senaryoyu tek bir dış kod bloğuna alma.
+
+Kesin İçerik ve Telaffuz Kuralları:
+- Çıktıda senaryo dışı giriş yorumu, açıklama veya ek not yazma; doğrudan ilk `---` ön ayar satırıyla başla.
+- Seslendirme metninde geçen tüm sayıları, tarihleri, oranları, sembolleri ve kısaltmaları doğrudan Türkçe konuşma dilindeki tam okunuşlarıyla yaz.
+- Seslendirme metninde geçen İngilizce veya yabancı kökenli tüm özel isimleri, kişi adlarını, marka ve model adlarını ve teknik terimleri özgün yabancı yazımıyla bırakma; Türkçe okunduğu gibi telaffuzuna uygun harflerle yaz (örneğin `OpenAI` yerine `Opın Ey Ay`, `Apple` yerine `Epıl`). Ekrandaki ```md bloklarında ise kavramların doğal ve okunaklı yazımını koru.
+
+Örnek Yapı (yalnızca biçimi ve üslubu örnek al; içeriği verilen konuya göre sıfırdan üret):
+---
+size: 720p
+transition: crossfade 0.4
+font-size: 32
+theme: midnight
+---
+
+```md
+# Yapay Zeka Nasıl Öğrenir?
+```
+
+Her gün kullandığımız öneri sistemlerinin arkasında <emphasis level="strong">sandığımızdan çok daha basit</emphasis> bir matematik yatar. <break time="500ms"/> Milyonlarca veriyi ezberlemek yerine, örüntüleri yakalamayı öğrenirler.
+
+---
+
+(font-size: 28)
+
+```md
+# Temel Adımlar
+
+* Büyük veri toplama
+* Hata payını ölçme
+* Ağırlıkları güncelleme
+```
+
+Örneğin <sub alias="Opın Ey Ay">OpenAI</sub> ve benzeri laboratuvarların geliştirdiği modeller, <prosody rate="slow">her tahminde yaptığı hatayı hesaplayarak</prosody> bir sonraki adımda daha doğru sonuç üretir.
+
+---
+
+(pause: 2)
+
+```md
+# Geleceği Anlamak
+```
+    """.trimIndent()
+
     fun formatPrompt(template: String, topic: String): String {
         val cleanTopic = topic.trim()
         val base = template.trim()
@@ -60,6 +118,11 @@ Kesin Biçim ve Telaffuz Kuralları:
 
     fun formatPodcastPrompt(topic: String, customTemplate: String? = null): String {
         val template = customTemplate?.takeIf { it.isNotBlank() } ?: DEFAULT_PODCAST_PROMPT
+        return formatPrompt(template, topic)
+    }
+
+    fun formatVideoPrompt(topic: String, customTemplate: String? = null): String {
+        val template = customTemplate?.takeIf { it.isNotBlank() } ?: DEFAULT_VIDEO_PROMPT
         return formatPrompt(template, topic)
     }
 }

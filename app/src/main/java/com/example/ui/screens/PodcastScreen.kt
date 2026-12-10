@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,7 +36,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -43,6 +47,7 @@ import com.example.ui.components.DropdownBoxButton
 import com.example.ui.components.ExportProgressBanner
 import com.example.ui.components.PlayStopCornerButton
 import com.example.ui.components.SaveAudioButton
+import com.example.ui.components.SsmlQuickActionBar
 import com.example.ui.components.VoicePickerDialog
 
 @Composable
@@ -62,6 +67,15 @@ fun PodcastScreen(
     var showHostDialog by remember { mutableStateOf(false) }
     var showGuestDialog by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(uiState.podcastScript)) }
+    LaunchedEffect(uiState.podcastScript) {
+        if (textFieldValue.text != uiState.podcastScript) {
+            textFieldValue = TextFieldValue(
+                text = uiState.podcastScript,
+                selection = TextRange(uiState.podcastScript.length)
+            )
+        }
+    }
 
     val hostLabel = uiState.availableVoices
         .firstOrNull { it.name == uiState.settings.hostVoiceName }
@@ -204,8 +218,13 @@ fun PodcastScreen(
             ) {
                 val scrollState = rememberScrollState()
                 BasicTextField(
-                    value = uiState.podcastScript,
-                    onValueChange = onScriptChange,
+                    value = textFieldValue,
+                    onValueChange = { updated ->
+                        textFieldValue = updated
+                        if (updated.text != uiState.podcastScript) {
+                            onScriptChange(updated.text)
+                        }
+                    },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 16.sp
@@ -213,11 +232,11 @@ fun PodcastScreen(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 52.dp)
+                        .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 58.dp)
                         .verticalScroll(scrollState)
                         .testTag("podcast_script_input"),
                     decorationBox = { innerTextField ->
-                        if (uiState.podcastScript.isEmpty()) {
+                        if (textFieldValue.text.isEmpty()) {
                             Text(
                                 text = stringResource(R.string.paste_response_hint),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -235,24 +254,36 @@ fun PodcastScreen(
                     Text(
                         text = speaker,
                         color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(14.dp)
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 10.dp)
                     )
                 }
 
                 Row(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp),
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    SsmlQuickActionBar(
+                        textFieldValue = textFieldValue,
+                        onApplyTextFieldValue = { updated ->
+                            textFieldValue = updated
+                            onScriptChange(updated.text)
+                        },
+                        tagPrefix = "podcast",
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     IconButton(
                         onClick = {
                             val pasted = clipboardManager.getText()?.text
                             if (!pasted.isNullOrBlank()) {
+                                textFieldValue = TextFieldValue(pasted, TextRange(pasted.length))
                                 onScriptChange(pasted)
                             }
                         },

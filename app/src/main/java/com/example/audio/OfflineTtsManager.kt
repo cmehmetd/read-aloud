@@ -36,6 +36,31 @@ import java.util.concurrent.ConcurrentHashMap
 
 class OfflineTtsManager(context: Context) {
 
+    data class TtsTimelineRequest(
+        val voiceName: String?,
+        val text: String? = null,
+        val rate: Float = 1.0f,
+        val pitch: Float = 1.0f,
+        val pauseMs: Long = 0L,
+        val tag: Int = 0
+    )
+
+    sealed interface SynthesizedTimelineItem {
+        val tag: Int
+        val durationMs: Long
+
+        data class AudioSegment(
+            val file: File,
+            override val durationMs: Long,
+            override val tag: Int = 0
+        ) : SynthesizedTimelineItem
+
+        data class Silence(
+            override val durationMs: Long,
+            override val tag: Int = 0
+        ) : SynthesizedTimelineItem
+    }
+
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ttsOperationMutex = Mutex()
@@ -246,9 +271,8 @@ class OfflineTtsManager(context: Context) {
             onError("Yerel ses motoru hazır değil")
             return
         }
-        val preferredBt = findPreferredBluetoothOutputDevice()
-        val chunks = splitIntoTtsChunks(text, maxChars = if (preferredBt != null) 360 else 3000)
-        if (chunks.isEmpty()) return
+        val ssmlSegments = SsmlParser.parse(text)
+        if (ssmlSegments.isEmpty()) return
 
         cancelActiveJobWithoutEngineStop()
         playbackJob = scope.launch {
@@ -256,25 +280,46 @@ class OfflineTtsManager(context: Context) {
                 _isPlaying.value = true
                 _activeSpeakerLabel.value = null
                 requestMediaAudioFocus(transient = false)
+                var isFirstChunk = true
                 try {
-                    chunks.forEachIndexed { index, chunk ->
-                        if (!_isPlaying.value || !currentCoroutineContext().isActive) return@forEachIndexed
-                        val btDevice = findPreferredBluetoothOutputDevice()
-                        val ok = if (btDevice != null) {
-                            speakViaSynthesizedAudioTrack(
-                                chunk = chunk,
-                                voiceName = voiceName,
-                                rate = rate,
-                                pitch = pitch,
-                                preferredDevice = btDevice,
-                                includeBtWakeupPreRoll = (index == 0)
-                            ) || speakChunkDirectSuspend(chunk, voiceName, rate, pitch)
-                        } else {
-                            speakChunkDirectSuspend(chunk, voiceName, rate, pitch)
-                        }
-                        if (!ok && _isPlaying.value && currentCoroutineContext().isActive) {
-                            onError("Seslendirme başlatılamadı")
-                            return@forEachIndexed
+                    for (seg in ssmlSegments) {
+                        if (!_isPlaying.value || !currentCoroutineContext().isActive) break
+                        when (seg) {
+                            is SsmlSegment.Pause -> {
+                                delay(seg.durationMs)
+                            }
+
+                            is SsmlSegment.Speech -> {
+                                val effectiveVoice = resolveVoiceName(seg.voiceName, voiceName)
+                                val effectiveRate = (rate * seg.rateMultiplier).coerceIn(0.5f, 2.0f)
+                                val effectivePitch = (pitch * seg.pitchMultiplier).coerceIn(0.5f, 2.0f)
+                                val preferredBt = findPreferredBluetoothOutputDevice()
+                                val chunks = splitIntoTtsChunks(
+                                    seg.text,
+                                    maxChars = if (preferredBt != null) 360 else 3000
+                                )
+                                for (chunk in chunks) {
+                                    if (!_isPlaying.value || !currentCoroutineContext().isActive) break
+                                    val btDevice = findPreferredBluetoothOutputDevice()
+                                    val ok = if (btDevice != null) {
+                                        speakViaSynthesizedAudioTrack(
+                                            chunk = chunk,
+                                            voiceName = effectiveVoice,
+                                            rate = effectiveRate,
+                                            pitch = effectivePitch,
+                                            preferredDevice = btDevice,
+                                            includeBtWakeupPreRoll = isFirstChunk
+                                        ) || speakChunkDirectSuspend(chunk, effectiveVoice, effectiveRate, effectivePitch)
+                                    } else {
+                                        speakChunkDirectSuspend(chunk, effectiveVoice, effectiveRate, effectivePitch)
+                                    }
+                                    isFirstChunk = false
+                                    if (!ok && _isPlaying.value && currentCoroutineContext().isActive) {
+                                        onError("Seslendirme başlatılamadı")
+                                        break
+                                    }
+                                }
+                            }
                         }
                     }
                 } finally {
@@ -310,31 +355,122 @@ class OfflineTtsManager(context: Context) {
                     for (turn in turns) {
                         if (!_isPlaying.value || !currentCoroutineContext().isActive) break
                         _activeSpeakerLabel.value = if (turn.isHost) "Sunucu" else "Konuk"
-                        val voiceName = if (turn.isHost) hostVoiceName else guestVoiceName
-                        val preferredBt = findPreferredBluetoothOutputDevice()
-                        val chunks = splitIntoTtsChunks(
-                            turn.text,
-                            maxChars = if (preferredBt != null) 360 else 3000
-                        )
-                        for (chunk in chunks) {
+                        val turnVoice = if (turn.isHost) hostVoiceName else guestVoiceName
+                        val ssmlSegments = SsmlParser.parse(turn.text)
+                        for (seg in ssmlSegments) {
                             if (!_isPlaying.value || !currentCoroutineContext().isActive) break
-                            val btDevice = findPreferredBluetoothOutputDevice()
-                            val ok = if (btDevice != null) {
-                                speakViaSynthesizedAudioTrack(
-                                    chunk = chunk,
-                                    voiceName = voiceName,
-                                    rate = rate,
-                                    pitch = pitch,
-                                    preferredDevice = btDevice,
-                                    includeBtWakeupPreRoll = isFirstChunk
-                                ) || speakChunkDirectSuspend(chunk, voiceName, rate, pitch)
-                            } else {
-                                speakChunkDirectSuspend(chunk, voiceName, rate, pitch)
+                            when (seg) {
+                                is SsmlSegment.Pause -> delay(seg.durationMs)
+                                is SsmlSegment.Speech -> {
+                                    val effectiveVoice = resolveVoiceName(seg.voiceName, turnVoice)
+                                    val effectiveRate = (rate * seg.rateMultiplier).coerceIn(0.5f, 2.0f)
+                                    val effectivePitch = (pitch * seg.pitchMultiplier).coerceIn(0.5f, 2.0f)
+                                    val preferredBt = findPreferredBluetoothOutputDevice()
+                                    val chunks = splitIntoTtsChunks(
+                                        seg.text,
+                                        maxChars = if (preferredBt != null) 360 else 3000
+                                    )
+                                    for (chunk in chunks) {
+                                        if (!_isPlaying.value || !currentCoroutineContext().isActive) break
+                                        val btDevice = findPreferredBluetoothOutputDevice()
+                                        val ok = if (btDevice != null) {
+                                            speakViaSynthesizedAudioTrack(
+                                                chunk = chunk,
+                                                voiceName = effectiveVoice,
+                                                rate = effectiveRate,
+                                                pitch = effectivePitch,
+                                                preferredDevice = btDevice,
+                                                includeBtWakeupPreRoll = isFirstChunk
+                                            ) || speakChunkDirectSuspend(chunk, effectiveVoice, effectiveRate, effectivePitch)
+                                        } else {
+                                            speakChunkDirectSuspend(chunk, effectiveVoice, effectiveRate, effectivePitch)
+                                        }
+                                        isFirstChunk = false
+                                        if (!ok && _isPlaying.value && currentCoroutineContext().isActive) {
+                                            onError("Podcast seslendirmesi başlatılamadı")
+                                            break
+                                        }
+                                    }
+                                }
                             }
-                            isFirstChunk = false
-                            if (!ok && _isPlaying.value && currentCoroutineContext().isActive) {
-                                onError("Podcast seslendirmesi başlatılamadı")
-                                break
+                        }
+                    }
+                } finally {
+                    _isPlaying.value = false
+                    _activeSpeakerLabel.value = null
+                    abandonMediaAudioFocus()
+                }
+            }
+        }
+    }
+
+    fun speakTimeline(
+        items: List<TtsTimelineRequest>,
+        onSlideChanged: ((Int) -> Unit)? = null,
+        onError: (String) -> Unit
+    ) {
+        if (!_isReady.value || tts == null) {
+            onError("Yerel ses motoru hazır değil")
+            return
+        }
+        if (items.isEmpty()) return
+
+        cancelActiveJobWithoutEngineStop()
+        playbackJob = scope.launch {
+            ttsOperationMutex.withLock {
+                _isPlaying.value = true
+                _activeSpeakerLabel.value = null
+                requestMediaAudioFocus(transient = false)
+                var isFirstChunk = true
+                var lastTag = -1
+                try {
+                    for (item in items) {
+                        if (!_isPlaying.value || !currentCoroutineContext().isActive) break
+                        if (item.tag != lastTag) {
+                            lastTag = item.tag
+                            onSlideChanged?.invoke(item.tag)
+                        }
+                        if (item.pauseMs > 0L) {
+                            delay(item.pauseMs)
+                            continue
+                        }
+                        val rawText = item.text ?: continue
+                        val ssmlSegments = SsmlParser.parse(rawText)
+                        for (seg in ssmlSegments) {
+                            if (!_isPlaying.value || !currentCoroutineContext().isActive) break
+                            when (seg) {
+                                is SsmlSegment.Pause -> delay(seg.durationMs)
+                                is SsmlSegment.Speech -> {
+                                    val effectiveVoice = resolveVoiceName(seg.voiceName, item.voiceName)
+                                    val effectiveRate = (item.rate * seg.rateMultiplier).coerceIn(0.5f, 2.0f)
+                                    val effectivePitch = (item.pitch * seg.pitchMultiplier).coerceIn(0.5f, 2.0f)
+                                    val preferredBt = findPreferredBluetoothOutputDevice()
+                                    val chunks = splitIntoTtsChunks(
+                                        seg.text,
+                                        maxChars = if (preferredBt != null) 360 else 3000
+                                    )
+                                    for (chunk in chunks) {
+                                        if (!_isPlaying.value || !currentCoroutineContext().isActive) break
+                                        val btDevice = findPreferredBluetoothOutputDevice()
+                                        val ok = if (btDevice != null) {
+                                            speakViaSynthesizedAudioTrack(
+                                                chunk = chunk,
+                                                voiceName = effectiveVoice,
+                                                rate = effectiveRate,
+                                                pitch = effectivePitch,
+                                                preferredDevice = btDevice,
+                                                includeBtWakeupPreRoll = isFirstChunk
+                                            ) || speakChunkDirectSuspend(chunk, effectiveVoice, effectiveRate, effectivePitch)
+                                        } else {
+                                            speakChunkDirectSuspend(chunk, effectiveVoice, effectiveRate, effectivePitch)
+                                        }
+                                        isFirstChunk = false
+                                        if (!ok && _isPlaying.value && currentCoroutineContext().isActive) {
+                                            onError("Seslendirme başlatılamadı")
+                                            break
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -375,38 +511,127 @@ class OfflineTtsManager(context: Context) {
         pitch: Float,
         tempDir: File,
         onProgress: (completedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> }
-    ): List<File> = withContext(Dispatchers.IO) {
+    ): List<File> {
+        val requests = segments.map { (voice, text) ->
+            TtsTimelineRequest(
+                voiceName = voice,
+                text = text,
+                rate = rate,
+                pitch = pitch
+            )
+        }
+        return synthesizeTimelineToWav(
+            requests = requests,
+            tempDir = tempDir,
+            onProgress = onProgress
+        ).filterIsInstance<SynthesizedTimelineItem.AudioSegment>()
+            .map { it.file }
+    }
+
+    suspend fun synthesizeTimelineToWav(
+        requests: List<TtsTimelineRequest>,
+        tempDir: File,
+        onProgress: (completedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> }
+    ): List<SynthesizedTimelineItem> = withContext(Dispatchers.IO) {
         if (!_isReady.value || tts == null) {
             throw IllegalStateException("Yerel ses motoru hazır değil")
         }
 
-        val chunkPairs = segments.flatMap { (voiceName, rawText) ->
-            splitIntoTtsChunks(rawText).map { chunk -> voiceName to chunk }
+        data class ExpandedOp(
+            val isPause: Boolean,
+            val pauseMs: Long = 0L,
+            val voiceName: String? = null,
+            val chunk: String = "",
+            val rate: Float = 1.0f,
+            val pitch: Float = 1.0f,
+            val tag: Int = 0
+        )
+
+        val ops = mutableListOf<ExpandedOp>()
+        for (req in requests) {
+            if (req.pauseMs > 0L) {
+                ops.add(ExpandedOp(isPause = true, pauseMs = req.pauseMs, tag = req.tag))
+                continue
+            }
+            val raw = req.text ?: continue
+            val parsed = SsmlParser.parse(raw)
+            for (seg in parsed) {
+                when (seg) {
+                    is SsmlSegment.Pause -> {
+                        ops.add(ExpandedOp(isPause = true, pauseMs = seg.durationMs, tag = req.tag))
+                    }
+
+                    is SsmlSegment.Speech -> {
+                        val effectiveVoice = resolveVoiceName(seg.voiceName, req.voiceName)
+                        val effectiveRate = (req.rate * seg.rateMultiplier).coerceIn(0.5f, 2.0f)
+                        val effectivePitch = (req.pitch * seg.pitchMultiplier).coerceIn(0.5f, 2.0f)
+                        for (chunk in splitIntoTtsChunks(seg.text)) {
+                            ops.add(
+                                ExpandedOp(
+                                    isPause = false,
+                                    voiceName = effectiveVoice,
+                                    chunk = chunk,
+                                    rate = effectiveRate,
+                                    pitch = effectivePitch,
+                                    tag = req.tag
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         }
-        if (chunkPairs.isEmpty()) {
+
+        val totalSpeechChunks = ops.count { !it.isPause }
+        if (ops.isEmpty()) {
             throw IllegalStateException("Sentezlenecek metin bulunamadı")
         }
 
         ttsOperationMutex.withLock {
+            val result = mutableListOf<SynthesizedTimelineItem>()
             val generatedFiles = mutableListOf<File>()
             try {
-                val total = chunkPairs.size
-                onProgress(0, total)
-                chunkPairs.forEachIndexed { index, (voiceName, chunk) ->
-                    val outFile = File(tempDir, "tts_seg_${UUID.randomUUID()}.wav")
-                    val ok = synthesizeChunkToFile(chunk, voiceName, rate, pitch, outFile)
-                    if (!ok || !outFile.exists() || outFile.length() <= 44L) {
-                        throw IllegalStateException("TTS ses sentezi başarısız oldu")
+                var completedSpeech = 0
+                onProgress(0, totalSpeechChunks.coerceAtLeast(1))
+                for (op in ops) {
+                    if (op.isPause) {
+                        result.add(SynthesizedTimelineItem.Silence(durationMs = op.pauseMs, tag = op.tag))
+                    } else {
+                        val outFile = File(tempDir, "tts_seg_${UUID.randomUUID()}.wav")
+                        val ok = synthesizeChunkToFile(op.chunk, op.voiceName, op.rate, op.pitch, outFile)
+                        if (!ok || !outFile.exists() || outFile.length() <= 44L) {
+                            throw IllegalStateException("TTS ses sentezi başarısız oldu")
+                        }
+                        generatedFiles.add(outFile)
+                        val info = OfflineAudioExporter.readWavStreamInfo(outFile)
+                        val durationMs = ((info.totalFrames * 1000L) / info.sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
+                        result.add(
+                            SynthesizedTimelineItem.AudioSegment(
+                                file = outFile,
+                                durationMs = durationMs,
+                                tag = op.tag
+                            )
+                        )
+                        completedSpeech++
+                        onProgress(completedSpeech, totalSpeechChunks.coerceAtLeast(1))
                     }
-                    generatedFiles.add(outFile)
-                    onProgress(index + 1, total)
                 }
-                generatedFiles
+                result
             } catch (t: Throwable) {
                 generatedFiles.forEach { it.delete() }
                 throw t
             }
         }
+    }
+
+    fun resolveVoiceName(requestedVoice: String?, fallbackVoice: String?): String? {
+        if (requestedVoice.isNullOrBlank()) return fallbackVoice
+        if (voiceMap.containsKey(requestedVoice)) return requestedVoice
+        val lower = requestedVoice.trim().lowercase(Locale.US)
+        val exactIgnoreCase = voiceMap.keys.firstOrNull { it.lowercase(Locale.US) == lower }
+        if (exactIgnoreCase != null) return exactIgnoreCase
+        val partialMatch = voiceMap.keys.firstOrNull { it.lowercase(Locale.US).contains(lower) }
+        return partialMatch ?: fallbackVoice
     }
 
     private suspend fun speakViaSynthesizedAudioTrack(

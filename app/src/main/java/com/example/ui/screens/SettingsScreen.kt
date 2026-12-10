@@ -54,7 +54,8 @@ import com.example.model.ThemeMode
 
 private enum class EditingPromptType {
     TEXT,
-    PODCAST
+    PODCAST,
+    VIDEO
 }
 
 @Composable
@@ -66,6 +67,7 @@ fun SettingsScreen(
     onSelectAudioFormat: (AudioFormat) -> Unit,
     onSaveCustomTextPrompt: (String?) -> Unit,
     onSaveCustomPodcastPrompt: (String?) -> Unit,
+    onSaveCustomVideoPrompt: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var themeMenuExpanded by remember { mutableStateOf(false) }
@@ -248,6 +250,14 @@ fun SettingsScreen(
             onClick = { editingPromptType = EditingPromptType.PODCAST },
             testTag = "settings_podcast_prompt_row"
         )
+
+        // 7. Video Promptu
+        PromptSettingsRow(
+            title = stringResource(R.string.label_video_prompt_title),
+            isCustomized = !settings.customVideoPrompt.isNullOrBlank(),
+            onClick = { editingPromptType = EditingPromptType.VIDEO },
+            testTag = "settings_video_prompt_row"
+        )
     }
 
     when (editingPromptType) {
@@ -291,6 +301,29 @@ fun SettingsScreen(
                 },
                 onResetToDefault = {
                     onSaveCustomPodcastPrompt(null)
+                    editingPromptType = null
+                },
+                onDismiss = { editingPromptType = null }
+            )
+        }
+
+        EditingPromptType.VIDEO -> {
+            PromptEditorDialog(
+                title = stringResource(R.string.label_video_prompt_title),
+                initialText = settings.customVideoPrompt?.takeIf { it.isNotBlank() }
+                    ?: PromptTemplates.DEFAULT_VIDEO_PROMPT,
+                defaultText = PromptTemplates.DEFAULT_VIDEO_PROMPT,
+                onSave = { updated ->
+                    val trimmed = updated.trim()
+                    if (trimmed == PromptTemplates.DEFAULT_VIDEO_PROMPT.trim() || trimmed.isEmpty()) {
+                        onSaveCustomVideoPrompt(null)
+                    } else {
+                        onSaveCustomVideoPrompt(trimmed)
+                    }
+                    editingPromptType = null
+                },
+                onResetToDefault = {
+                    onSaveCustomVideoPrompt(null)
                     editingPromptType = null
                 },
                 onDismiss = { editingPromptType = null }

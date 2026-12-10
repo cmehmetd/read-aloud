@@ -1,13 +1,25 @@
 package com.example
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import com.example.audio.Mp4BoxMuxer
 import com.example.audio.OfflineAudioExporter
 import com.example.audio.PodcastScriptParser
 import com.example.audio.PromptTemplates
+import com.example.audio.SsmlParser
+import com.example.audio.SsmlSegment
+import com.example.ui.components.applySsmlInsertion
+import com.example.video.MarkdownVideoParser
+import com.example.video.MarkdownVisualLine
+import com.example.video.VideoResolution
+import com.example.video.VideoTransitionType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class ReadAloudLogicTest {
 
@@ -159,4 +171,207 @@ class ReadAloudLogicTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun ssmlParser_parsesBreaksProsodySubSayAsAndVoice() {
+        val ssml = """
+            <speak>
+                <p>Merhaba <sub alias="yapay zeka">AI</sub> dünyası!</p>
+                <break time="1.5s"/>
+                <prosody rate="slow" pitch="+10%">Yavaş ve net okuma.</prosody>
+                <break strength="weak"/>
+                <voice name="tr-tr-x-mfm-local"><say-as interpret-as="characters">TTS</say-as></voice>
+            </speak>
+        """.trimIndent()
+
+        assertTrue(SsmlParser.containsSsml(ssml))
+        assertFalse(SsmlParser.containsSsml("Düz bir metin örneği."))
+
+        val segments = SsmlParser.parse(ssml)
+        val speeches = segments.filterIsInstance<SsmlSegment.Speech>()
+        val pauses = segments.filterIsInstance<SsmlSegment.Pause>()
+
+        assertTrue(speeches.any { it.text.contains("Merhaba yapay zeka dünyası!") })
+        assertTrue(speeches.any { it.text == "Yavaş ve net okuma." && it.rateMultiplier < 1.0f && it.pitchMultiplier > 1.0f })
+        assertTrue(speeches.any { it.text == "T T S" && it.voiceName == "tr-tr-x-mfm-local" })
+        // <p> end (420ms) + <break time="1.5s"/> (1500ms) = 1920ms merged pause, plus 300ms weak break
+        assertTrue(pauses.any { it.durationMs == 1920L })
+        assertTrue(pauses.any { it.durationMs == 300L })
+    }
+
+    @Test
+    fun applySsmlInsertion_insertsAtCursorAndWrapsSelectionCleanly() {
+        val atCursor = applySsmlInsertion(
+            current = TextFieldValue(text = "Merhaba dünya", selection = TextRange(7))
+        ) { """<break time="1s"/>""" }
+        assertEquals("""Merhaba <break time="1s"/> dünya""", atCursor.text)
+
+        val wrapped = applySsmlInsertion(
+            current = TextFieldValue(text = "Merhaba dünya", selection = TextRange(8, 13))
+        ) { selected -> "<emphasis level=\"strong\">${selected.orEmpty()}</emphasis>" }
+        assertEquals("""Merhaba <emphasis level="strong">dünya</emphasis>""", wrapped.text)
+    }
+
+    @Test
+    fun markdownVideoParser_parsesNarakeetStyleScriptAccurately() {
+        val narakeetSample = """
+            ---
+            background: ukulele-1 0.5 fade-in fade-out
+            voice: rodney
+            size: 720p
+            transition: crossfade 0.1
+            ---
+
+            Welcome to Narakeet!
+
+            (pause: 1)
+
+            ```
+            Welcome to Narakeet!
+            ```
+
+            ---
+
+            (font-size: 30)
+
+            ```
+            Create narrated videos quickly!
+            ```
+
+            Upload your images, audio or video files, and Narakeet will turn them into a video.
+
+            ---
+
+            ```md
+            # It's great for
+
+            * screencasts
+            * tutorials
+            * demos
+            * announcements
+            ```
+
+            Narakeet automates all the dull video editing tasks,
+            so you can focus on the content.
+
+            ---
+
+            (pause: 3)
+
+            ```md
+            # www.narakeet.com
+            ```
+        """.trimIndent()
+
+        val parsed = MarkdownVideoParser.parse(narakeetSample)
+        assertEquals(VideoResolution.HD_720P, parsed.resolution)
+        assertEquals("rodney", parsed.defaultVoice)
+        assertEquals(VideoTransitionType.CROSSFADE, parsed.transitionType)
+        assertEquals(0.1f, parsed.transitionDurationSec, 0.001f)
+        assertEquals(4, parsed.slides.size)
+
+        val slide0 = parsed.slides[0]
+        assertEquals(1000L, slide0.pauseAfterMs)
+        assertEquals(listOf(MarkdownVisualLine.Paragraph("Welcome to Narakeet!")), slide0.visualLines)
+        assertTrue(slide0.spokenSegments.filterIsInstance<SsmlSegment.Speech>().first().text.contains("Welcome to Narakeet!"))
+
+        val slide1 = parsed.slides[1]
+        assertEquals(30f, slide1.fontSizeSp ?: 0f, 0.01f)
+        assertEquals(listOf(MarkdownVisualLine.Paragraph("Create narrated videos quickly!")), slide1.visualLines)
+
+        val slide2 = parsed.slides[2]
+        assertEquals(5, slide2.visualLines.size)
+        assertTrue(slide2.visualLines[0] is MarkdownVisualLine.Heading)
+        assertEquals(4, slide2.visualLines.drop(1).count { it is MarkdownVisualLine.Bullet })
+
+        val slide3 = parsed.slides[3]
+        assertEquals(3000L, slide3.pauseBeforeMs)
+        assertTrue(slide3.spokenSegments.none { it is SsmlSegment.Speech })
+        assertEquals(listOf(MarkdownVisualLine.Heading(1, "www.narakeet.com")), slide3.visualLines)
+    }
+
+    @Test
+    fun formatVideoPrompt_includesExamplesAndReplacesTopic() {
+        val prompt = PromptTemplates.formatVideoPrompt("Güneş Enerjisi")
+        assertTrue(prompt.contains("Güneş Enerjisi"))
+        assertTrue(prompt.contains("Örnek Yapı"))
+        assertTrue(prompt.contains("size: 720p"))
+        assertTrue(prompt.contains("```md"))
+        assertTrue(prompt.contains("Markdown"))
+        assertTrue(prompt.contains("SSML"))
+        assertTrue(prompt.contains("telaffuzuna"))
+        assertFalse(prompt.contains(PromptTemplates.TOPIC_PLACEHOLDER))
+
+        val custom = PromptTemplates.formatVideoPrompt(
+            topic = "Kuantum",
+            customTemplate = "Konu={KONU} için 3 slayt üret."
+        )
+        assertEquals("Konu=Kuantum için 3 slayt üret.", custom)
+    }
+
+    @Test
+    fun mp4BoxMuxer_convertsAnnexBAndWritesValidM4aAndMp4Boxes() {
+        val annexB = byteArrayOf(
+            0, 0, 0, 1, 0x67, 0x42, 0xC0.toByte(), 0x1F, // SPS
+            0, 0, 0, 1, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte(), // PPS
+            0, 0, 0, 1, 0x65, 0x88.toByte(), 0x84.toByte(), 0x21 // IDR slice
+        )
+        val nalus = Mp4BoxMuxer.splitAnnexBNalUnits(annexB)
+        assertEquals(3, nalus.size)
+        assertEquals(7, nalus[0][0].toInt() and 0x1F)
+        assertEquals(8, nalus[1][0].toInt() and 0x1F)
+        assertEquals(5, nalus[2][0].toInt() and 0x1F)
+
+        val avcc = Mp4BoxMuxer.annexBToAvcc(annexB)
+        // Strips SPS+PPS and keeps 4-byte length + 4-byte IDR slice
+        assertEquals(8, avcc.size)
+        assertEquals(4, ByteBuffer.wrap(avcc, 0, 4).order(ByteOrder.BIG_ENDIAN).int)
+
+        val m4aFile = File.createTempFile("readaloud_muxer_", ".m4a")
+        val mp4File = File.createTempFile("readaloud_muxer_", ".mp4")
+        try {
+            Mp4BoxMuxer(m4aFile, isAudioOnlyM4a = true).use { muxer ->
+                muxer.configureAudioParams(sampleRate = 44100, channelCount = 2, bitrate = 128_000)
+                muxer.writeAudioSample(byteArrayOf(0x21, 0x10, 0x05, 0x20), 0L)
+                muxer.writeAudioSample(byteArrayOf(0x21, 0x10, 0x05, 0x21), 23_219L)
+                muxer.finish()
+            }
+            val m4aBytes = m4aFile.readBytes()
+            val m4aAscii = String(m4aBytes, Charsets.ISO_8859_1)
+            assertTrue(m4aAscii.contains("ftypM4A "))
+            assertTrue(m4aAscii.contains("mdat"))
+            assertTrue(m4aAscii.contains("moov"))
+            assertTrue(m4aAscii.contains("mp4a"))
+            assertTrue(m4aAscii.contains("esds"))
+
+            Mp4BoxMuxer(mp4File, isAudioOnlyM4a = false).use { muxer ->
+                muxer.configureVideoParams(width = 1280, height = 720, fps = 24)
+                muxer.configureAudioParams(sampleRate = 44100, channelCount = 2, bitrate = 128_000)
+                muxer.writeAudioSample(byteArrayOf(0x21, 0x10, 0x05, 0x20), 0L)
+                muxer.writeVideoSample(annexB, 0L, 1 /* KEY_FRAME */)
+                muxer.writeVideoSample(byteArrayOf(0, 0, 0, 1, 0x41, 0x9A.toByte(), 0x24), 41_666L, 0)
+                muxer.finish()
+            }
+            val mp4Bytes = mp4File.readBytes()
+            val mp4Ascii = String(mp4Bytes, Charsets.ISO_8859_1)
+            assertTrue(mp4Ascii.contains("ftypisom"))
+            assertTrue(mp4Ascii.contains("mdat"))
+            assertTrue(mp4Ascii.contains("moov"))
+            assertTrue(mp4Ascii.contains("avc1"))
+            assertTrue(mp4Ascii.contains("avcC"))
+            assertTrue(mp4Ascii.contains("mp4a"))
+            assertTrue(mp4Ascii.contains("stss"))
+
+            // Top-level boxes walk cleanly: ftyp -> mdat -> moov == total file size
+            val buf = ByteBuffer.wrap(mp4Bytes).order(ByteOrder.BIG_ENDIAN)
+            val ftypSize = buf.getInt(0)
+            val mdatSize = buf.getInt(ftypSize)
+            val moovSize = buf.getInt(ftypSize + mdatSize)
+            assertEquals(mp4Bytes.size, ftypSize + mdatSize + moovSize)
+        } finally {
+            m4aFile.delete()
+            mp4File.delete()
+        }
+    }
 }
+

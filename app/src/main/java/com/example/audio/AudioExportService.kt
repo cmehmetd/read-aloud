@@ -40,91 +40,151 @@ class AudioExportService : Service() {
         )
         startAsForeground(initialNotification)
 
-        val request = AudioExportCoordinator.consumePendingRequest()
-        if (request == null) {
+        val job = AudioExportCoordinator.consumePendingJob()
+        if (job == null) {
             stopForegroundSafely()
             stopSelf(startId)
             return START_NOT_STICKY
         }
 
         serviceScope.launch {
-            runExport(request, startId)
+            runExportJob(job, startId)
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun runExport(request: AudioExportRequest, startId: Int) {
+    private suspend fun runExportJob(job: BackgroundExportJob, startId: Int) {
         val ttsManager = AudioExportCoordinator.getOrCreateTtsManager(applicationContext)
         val tempDir = File(cacheDir, "tts_segments_${System.currentTimeMillis()}").apply {
             mkdirs()
         }
-        var segmentFiles: List<File> = emptyList()
+        val tempAudioFiles = mutableListOf<File>()
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         try {
             ttsManager.stopPlayback()
-            segmentFiles = ttsManager.synthesizeSegmentsToWav(
-                segments = request.segments,
-                rate = request.speechRate,
-                pitch = request.speechPitch,
-                tempDir = tempDir,
-                onProgress = { completed, total ->
-                    val fraction = if (total > 0) (completed.toFloat() / total.toFloat()) * 0.70f else 0.1f
-                    val status = if (total > 1) {
-                        "Ses sentezleniyor ($completed/$total)..."
-                    } else {
-                        "Ses sentezleniyor..."
+            when (job) {
+                is BackgroundExportJob.AudioJob -> {
+                    val requests = job.segments.map { (voiceName, rawText) ->
+                        OfflineTtsManager.TtsTimelineRequest(
+                            voiceName = voiceName,
+                            text = rawText,
+                            rate = job.speechRate,
+                            pitch = job.speechPitch
+                        )
                     }
-                    AudioExportCoordinator.updateProgress(status, fraction.coerceAtLeast(0.05f))
-                    notificationManager.notify(
-                        FOREGROUND_NOTIFICATION_ID,
-                        buildProgressNotification(status, (fraction * 100).toInt())
+                    val synthesized = ttsManager.synthesizeTimelineToWav(
+                        requests = requests,
+                        tempDir = tempDir,
+                        onProgress = { completed, total ->
+                            val fraction = if (total > 0) (completed.toFloat() / total.toFloat()) * 0.70f else 0.1f
+                            val status = if (total > 1) {
+                                "Ses sentezleniyor ($completed/$total)..."
+                            } else {
+                                "Ses sentezleniyor..."
+                            }
+                            AudioExportCoordinator.updateProgress(status, fraction.coerceAtLeast(0.05f))
+                            notificationManager.notify(
+                                FOREGROUND_NOTIFICATION_ID,
+                                buildProgressNotification(status, (fraction * 100).toInt())
+                            )
+                        }
+                    )
+
+                    val exportItems = synthesized.map { item ->
+                        when (item) {
+                            is OfflineTtsManager.SynthesizedTimelineItem.AudioSegment -> {
+                                tempAudioFiles.add(item.file)
+                                OfflineAudioExporter.ExportAudioItem.AudioFile(item.file)
+                            }
+                            is OfflineTtsManager.SynthesizedTimelineItem.Silence -> {
+                                OfflineAudioExporter.ExportAudioItem.Silence(item.durationMs)
+                            }
+                        }
+                    }
+
+                    val savedResult = OfflineAudioExporter.exportTimeline(
+                        context = applicationContext,
+                        items = exportItems,
+                        format = job.format,
+                        saveTreeUriString = job.saveTreeUriString,
+                        filePrefix = job.filePrefix,
+                        insertPauseBetweenSpeech = job.insertPauseBetweenSegments,
+                        onStageProgress = { stageLabel, fraction ->
+                            AudioExportCoordinator.updateProgress(stageLabel, fraction)
+                            notificationManager.notify(
+                                FOREGROUND_NOTIFICATION_ID,
+                                buildProgressNotification(stageLabel, (fraction * 100).toInt())
+                            )
+                        }
+                    )
+
+                    val successMsg = getString(R.string.msg_saved_successfully, savedResult.fileName)
+                    val trackItem = savedResult.uriString?.let { uriStr ->
+                        com.example.model.AudioTrackItem(
+                            uriString = uriStr,
+                            title = savedResult.fileName,
+                            subtitle = job.format.label,
+                            isUserDeletable = true,
+                            isVideo = false
+                        )
+                    }
+                    AudioExportCoordinator.finishSuccess(successMsg, trackItem)
+                    postResultNotification(
+                        title = getString(R.string.notif_export_complete_title),
+                        message = savedResult.fileName
                     )
                 }
-            )
 
-            val savedResult = OfflineAudioExporter.exportSegments(
-                context = applicationContext,
-                segmentFiles = segmentFiles,
-                format = request.format,
-                saveTreeUriString = request.saveTreeUriString,
-                filePrefix = request.filePrefix,
-                insertPauseBetweenSegments = request.insertPauseBetweenSegments,
-                onStageProgress = { stageLabel, fraction ->
-                    AudioExportCoordinator.updateProgress(stageLabel, fraction)
-                    notificationManager.notify(
-                        FOREGROUND_NOTIFICATION_ID,
-                        buildProgressNotification(stageLabel, (fraction * 100).toInt())
+                is BackgroundExportJob.VideoJob -> {
+                    val savedResult = com.example.video.MarkdownVideoExporter.exportMarkdownVideo(
+                        context = applicationContext,
+                        ttsManager = ttsManager,
+                        script = job.script,
+                        fallbackVoiceName = job.fallbackVoiceName,
+                        speechRate = job.speechRate,
+                        speechPitch = job.speechPitch,
+                        saveTreeUriString = job.saveTreeUriString,
+                        filePrefix = job.filePrefix,
+                        onStageProgress = { stageLabel, fraction ->
+                            AudioExportCoordinator.updateProgress(stageLabel, fraction)
+                            notificationManager.notify(
+                                FOREGROUND_NOTIFICATION_ID,
+                                buildProgressNotification(stageLabel, (fraction * 100).toInt())
+                            )
+                        }
+                    )
+
+                    val successMsg = getString(R.string.msg_video_saved_successfully, savedResult.fileName)
+                    val trackItem = savedResult.uriString?.let { uriStr ->
+                        com.example.model.AudioTrackItem(
+                            uriString = uriStr,
+                            title = savedResult.fileName,
+                            subtitle = "MP4",
+                            isUserDeletable = true,
+                            isVideo = true
+                        )
+                    }
+                    AudioExportCoordinator.finishSuccess(successMsg, trackItem)
+                    postResultNotification(
+                        title = getString(R.string.notif_video_complete_title),
+                        message = savedResult.fileName
                     )
                 }
-            )
-
-            val successMsg = getString(R.string.msg_saved_successfully, savedResult.fileName)
-            val trackItem = savedResult.uriString?.let { uriStr ->
-                com.example.model.AudioTrackItem(
-                    uriString = uriStr,
-                    title = savedResult.fileName,
-                    subtitle = request.format.label,
-                    isUserDeletable = true
-                )
             }
-            AudioExportCoordinator.finishSuccess(successMsg, trackItem)
-            postResultNotification(
-                title = getString(R.string.notif_export_complete_title),
-                message = savedResult.fileName
-            )
         } catch (t: Throwable) {
+            val isVideo = job is BackgroundExportJob.VideoJob
             val errorMsg = getString(
-                R.string.msg_save_error,
+                if (isVideo) R.string.msg_video_save_error else R.string.msg_save_error,
                 t.localizedMessage ?: "Bilinmeyen hata"
             )
             AudioExportCoordinator.finishError(errorMsg)
             postResultNotification(
-                title = getString(R.string.notif_export_failed_title),
+                title = getString(if (isVideo) R.string.notif_video_failed_title else R.string.notif_export_failed_title),
                 message = t.localizedMessage ?: "Bilinmeyen hata"
             )
         } finally {
-            segmentFiles.forEach { it.delete() }
+            tempAudioFiles.forEach { it.delete() }
             tempDir.deleteRecursively()
             stopForegroundSafely()
             stopSelf(startId)

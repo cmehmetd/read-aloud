@@ -6,17 +6,22 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.SurfaceHolder
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.audio.AudioExportCoordinator
 import com.example.audio.AudioExportRequest
+import com.example.audio.BackgroundExportJob
 import com.example.audio.InAppAudioPlayer
+import com.example.audio.OfflineTtsManager
 import com.example.audio.PodcastScriptParser
 import com.example.audio.PromptTemplates
+import com.example.audio.SsmlSegment
 import com.example.data.DocumentParser
 import com.example.data.SettingsRepository
 import com.example.data.UnsupportedFileException
+import com.example.video.MarkdownVideoParser
 import com.example.model.AppSettings
 import com.example.model.AppTab
 import com.example.model.AudioFormat
@@ -137,6 +142,54 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updatePodcastScript(script: String) {
         _uiState.update { it.copy(podcastScript = script) }
+    }
+
+    fun updateVideoTopic(topic: String) {
+        _uiState.update { it.copy(videoTopic = topic) }
+    }
+
+    fun updateVideoScript(script: String) {
+        _uiState.update { it.copy(videoMarkdownScript = script, activeVideoSlideIndex = null) }
+    }
+
+    fun loadSampleVideoScript() {
+        _uiState.update {
+            it.copy(
+                videoMarkdownScript = MarkdownVideoParser.SAMPLE_SCRIPT,
+                activeVideoSlideIndex = 0
+            )
+        }
+    }
+
+    fun onVideoScriptFilePicked(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val parsed = DocumentParser.parseTextOrMarkdownUri(appContext, uri)
+                if (parsed.extractedText.isBlank()) {
+                    _messages.tryEmit(appContext.getString(R.string.msg_file_empty))
+                } else {
+                    ttsManager.stopPlayback()
+                    _uiState.update {
+                        it.copy(
+                            videoMarkdownScript = parsed.extractedText,
+                            videoTopic = it.videoTopic.ifBlank {
+                                parsed.fileName.substringBeforeLast('.')
+                            },
+                            activeVideoSlideIndex = 0
+                        )
+                    }
+                }
+            } catch (_: UnsupportedFileException) {
+                _messages.tryEmit(appContext.getString(R.string.msg_unsupported_script_file))
+            } catch (t: Throwable) {
+                _messages.tryEmit(
+                    appContext.getString(
+                        R.string.msg_file_parse_error,
+                        t.localizedMessage ?: "Bilinmeyen hata"
+                    )
+                )
+            }
+        }
     }
 
     fun clearSelectedFile() {
@@ -299,6 +352,140 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         _messages.tryEmit(appContext.getString(R.string.msg_prompt_copied))
     }
 
+    fun copyVideoPromptToClipboard() {
+        val topic = _uiState.value.videoTopic.trim()
+        if (topic.isEmpty()) {
+            _messages.tryEmit(appContext.getString(R.string.msg_enter_video_topic_first))
+            return
+        }
+        val prompt = PromptTemplates.formatVideoPrompt(
+            topic = topic,
+            customTemplate = _uiState.value.settings.customVideoPrompt
+        )
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("ReadAloud Video Prompt", prompt))
+        _messages.tryEmit(appContext.getString(R.string.msg_prompt_copied))
+    }
+
+    fun togglePlayVideoPreview() {
+        val state = _uiState.value
+        if (state.isPlaying) {
+            ttsManager.stopPlayback()
+            _uiState.update { it.copy(activeVideoSlideIndex = null) }
+            return
+        }
+        val rawScript = state.videoMarkdownScript.trim()
+        if (rawScript.isEmpty()) {
+            _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
+            return
+        }
+        val parsed = MarkdownVideoParser.parse(rawScript)
+        if (parsed.slides.isEmpty()) {
+            _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
+            return
+        }
+
+        inAppPlayer.pause()
+        val defaultVoice = ttsManager.resolveVoiceName(parsed.defaultVoice, state.settings.selectedVoiceName)
+        val requests = mutableListOf<OfflineTtsManager.TtsTimelineRequest>()
+
+        parsed.slides.forEach { slide ->
+            val slideVoice = ttsManager.resolveVoiceName(slide.voiceOverride, defaultVoice)
+            if (slide.pauseBeforeMs > 0L) {
+                requests.add(
+                    OfflineTtsManager.TtsTimelineRequest(
+                        voiceName = null,
+                        pauseMs = slide.pauseBeforeMs,
+                        tag = slide.index
+                    )
+                )
+            }
+            for (seg in slide.spokenSegments) {
+                when (seg) {
+                    is SsmlSegment.Pause -> {
+                        requests.add(
+                            OfflineTtsManager.TtsTimelineRequest(
+                                voiceName = null,
+                                pauseMs = seg.durationMs,
+                                tag = slide.index
+                            )
+                        )
+                    }
+
+                    is SsmlSegment.Speech -> {
+                        requests.add(
+                            OfflineTtsManager.TtsTimelineRequest(
+                                voiceName = ttsManager.resolveVoiceName(seg.voiceName, slideVoice),
+                                text = seg.text,
+                                rate = (state.settings.speechRate * seg.rateMultiplier).coerceIn(0.5f, 2.0f),
+                                pitch = (state.settings.speechPitch * seg.pitchMultiplier).coerceIn(0.5f, 2.0f),
+                                tag = slide.index
+                            )
+                        )
+                    }
+                }
+            }
+            if (slide.pauseAfterMs > 0L) {
+                requests.add(
+                    OfflineTtsManager.TtsTimelineRequest(
+                        voiceName = null,
+                        pauseMs = slide.pauseAfterMs,
+                        tag = slide.index
+                    )
+                )
+            }
+        }
+
+        if (requests.none { !it.text.isNullOrBlank() }) {
+            _messages.tryEmit("Önizlenecek seslendirme metni bulunamadı; ancak videoyu doğrudan MP4 olarak oluşturabilirsiniz.")
+            return
+        }
+
+        ttsManager.speakTimeline(
+            items = requests,
+            onSlideChanged = { slideIdx ->
+                _uiState.update { it.copy(activeVideoSlideIndex = slideIdx) }
+            },
+            onError = { msg -> _messages.tryEmit(msg) }
+        )
+    }
+
+    fun exportMarkdownVideo() {
+        val state = _uiState.value
+        if (state.exportProgress.isExporting) return
+
+        val rawScript = state.videoMarkdownScript.trim()
+        if (rawScript.isEmpty()) {
+            _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
+            return
+        }
+        val parsed = MarkdownVideoParser.parse(rawScript)
+        if (parsed.slides.isEmpty()) {
+            _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
+            return
+        }
+
+        val needsTts = parsed.slides.any { slide ->
+            slide.spokenSegments.any { it is SsmlSegment.Speech }
+        }
+        if (needsTts && !state.isTtsReady) {
+            _messages.tryEmit(appContext.getString(R.string.msg_tts_not_ready))
+            return
+        }
+
+        inAppPlayer.stopIfVideoLoaded()
+        ttsManager.stopPlayback()
+        val job = BackgroundExportJob.VideoJob(
+            script = parsed,
+            fallbackVoiceName = state.settings.selectedVoiceName,
+            saveTreeUriString = state.settings.saveTreeUri,
+            filePrefix = state.videoTopic.ifBlank { "markdown_video" },
+            speechRate = state.settings.speechRate,
+            speechPitch = state.settings.speechPitch
+        )
+        AudioExportCoordinator.startBackgroundVideoExport(appContext, job)
+    }
+
     fun exportCurrentAudio() {
         val state = _uiState.value
         if (state.exportProgress.isExporting) return
@@ -354,6 +541,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
+        inAppPlayer.stopIfVideoLoaded()
         ttsManager.stopPlayback()
         val request = AudioExportRequest(
             segments = segments,
@@ -426,6 +614,10 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun stopPlayer() {
         inAppPlayer.stop()
+    }
+
+    fun attachVideoSurface(holder: SurfaceHolder?) {
+        inAppPlayer.setVideoSurfaceHolder(holder)
     }
 
     fun deleteSavedTrack(track: AudioTrackItem) {
@@ -504,6 +696,17 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
     fun setCustomPodcastPrompt(prompt: String?) {
         viewModelScope.launch {
             settingsRepository.setCustomPodcastPrompt(prompt)
+            _messages.tryEmit(
+                appContext.getString(
+                    if (prompt == null) R.string.msg_prompt_reset else R.string.msg_prompt_saved
+                )
+            )
+        }
+    }
+
+    fun setCustomVideoPrompt(prompt: String?) {
+        viewModelScope.launch {
+            settingsRepository.setCustomVideoPrompt(prompt)
             _messages.tryEmit(
                 appContext.getString(
                     if (prompt == null) R.string.msg_prompt_reset else R.string.msg_prompt_saved

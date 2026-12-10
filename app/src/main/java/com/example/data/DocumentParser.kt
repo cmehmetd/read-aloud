@@ -67,6 +67,33 @@ object DocumentParser {
         )
     }
 
+    suspend fun parseTextOrMarkdownUri(context: Context, uri: Uri): ParsedDocumentResult = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val fileName = resolveFileName(context, uri)
+        val mimeType = resolver.getType(uri)?.lowercase().orEmpty()
+        val lowerName = fileName.lowercase()
+
+        val isSupported = lowerName.endsWith(".md") ||
+            lowerName.endsWith(".markdown") ||
+            lowerName.endsWith(".txt") ||
+            mimeType.startsWith("text/")
+
+        if (!isSupported) {
+            throw UnsupportedFileException()
+        }
+
+        val text = resolver.openInputStream(uri)?.use { stream ->
+            BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+                reader.readText().removePrefix("\uFEFF").trim()
+            }
+        } ?: throw IllegalStateException("Dosya açılamadı")
+
+        ParsedDocumentResult(
+            fileName = fileName,
+            extractedText = text
+        )
+    }
+
     private fun resolveFileName(context: Context, uri: Uri): String {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor ->

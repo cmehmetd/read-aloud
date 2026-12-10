@@ -3,6 +3,7 @@ package com.example.model
 enum class AppTab {
     VOICE,
     DOCUMENT,
+    VIDEO,
     PLAYER,
     SETTINGS
 }
@@ -39,7 +40,8 @@ data class AppSettings(
     val hostVoiceName: String? = null,
     val guestVoiceName: String? = null,
     val customTextPrompt: String? = null,
-    val customPodcastPrompt: String? = null
+    val customPodcastPrompt: String? = null,
+    val customVideoPrompt: String? = null
 )
 
 data class PodcastTurn(
@@ -57,7 +59,8 @@ data class AudioTrackItem(
     val uriString: String,
     val title: String,
     val subtitle: String,
-    val isUserDeletable: Boolean = false
+    val isUserDeletable: Boolean = false,
+    val isVideo: Boolean = false
 )
 
 data class PlayerPlaybackState(
@@ -80,6 +83,9 @@ data class ReadAloudUiState(
     val isParsingFile: Boolean = false,
     val podcastTopic: String = "",
     val podcastScript: String = "",
+    val videoTopic: String = "",
+    val videoMarkdownScript: String = "",
+    val activeVideoSlideIndex: Int? = null,
     val isPlaying: Boolean = false,
     val previewingVoiceName: String? = null,
     val exportProgress: ExportProgressState = ExportProgressState(),
