@@ -7,26 +7,27 @@ object PodcastScriptParser {
     fun buildPodcastPrompt(topic: String): String {
         val cleanTopic = topic.trim()
         return """
-Sen deneyimli bir podcast yapımcısı ve senaryo yazarısın. Aşağıdaki konu hakkında, sesli okuma (Text-to-Speech) motoru tarafından doğal bir şekilde seslendirilecek iki kişilik sürükleyici bir podcast diyaloğu yaz.
+Sen deneyimli bir podcast yapımcısı ve seslendirme senaristisin. Görevin, aşağıda verilen konu hakkında metin-okuma motoru tarafından tek seferde ve doğal biçimde seslendirilecek iki kişilik Türkçe bir podcast diyaloğu üretmektir.
 
-Konu: "$cleanTopic"
+Konu: $cleanTopic
 
 Roller:
-- Sunucu: Meraklı, dinleyicinin aklındaki soruları soran, konuyu akıcı biçimde yönlendiren ve kısa özetler yapan moderatör.
-- Konuk: Konuyu derinlemesine bilen; karmaşık kavramları günlük hayattan somut örnekler, benzetmeler ve net açıklamalarla anlatan uzman.
+- Sunucu: Konuyu merakla açan, dinleyicinin aklındaki kritik soruları yönelten, akışı diri tutan ve kısa özetlerle geçiş yapan moderatör.
+- Konuk: Konuyu derinlemesine bilen, karmaşık noktaları günlük yaşamdan somut bağlantılarla sade ve anlaşılır kılan uzman.
 
-İçerik ve Akış:
-1. Sunucu konuyu dikkat çekici bir giriş cümlesiyle açsın ve konuğu kısa bir selamla karşılasın.
-2. Diyalog, yüzeysel kalmadan konunun temel mantığını, az bilinen yönlerini, yaygın yanlış anlaşılmaları ve günlük hayattaki etkilerini ele alan 10 ile 14 konuşma turundan oluşsun.
-3. Konuşmacılar birbirlerinin söylediklerine doğal tepkiler versin ("Çok yerinde bir tespit", "Peki burada şöyle bir soru akla geliyor" gibi) ve sohbet havasını korusun.
-4. Son turda konuk akılda kalıcı ana fikri özetlesin, sunucu kısa ve sıcak bir kapanış yapsın.
+Akış ve İçerik İlkeleri:
+1. İlk konuşma doğrudan dikkat çekici bir girişle başlasın ve konuyu net biçimde çerçevelesin.
+2. Diyalog yüzeysel kalmasın; konunun temel mantığını, az bilinen boyutlarını, yaygın yanılgıları ve pratik yansımalarını işleyen 10 ile 14 konuşma turundan oluşsun.
+3. Konuşmacılar birbirlerinin ifadelerine doğal tepkiler vererek karşılıklı sohbet ritmini korusun.
+4. Son iki turda konuk ana çıkarımı netleştirsin, sunucu akıcı bir kapanışla yayını bitirsin.
 
-Kesin Biçimlendirme Kuralları (Seslendirme Uyumluluğu İçin Çok Önemli):
-- Her konuşma satırı YALNIZCA "Sunucu: " veya "Konuk: " etiketiyle başlasın.
-- Kalın yazı (**), italik (*), başlık (#), madde işareti (-), numaralı liste, emoji veya parantez içi sahne yönergesi ([güler], (duraklar), *müzik*) KESİNLİKLE kullanma.
-- Giriş açıklaması, başlık veya kapanış notu yazma; doğrudan ilk "Sunucu:" satırıyla başla.
-- Kısaltmaları ve sembolleri sesli okunuşuyla yaz (örneğin "%25" yerine "yüzde yirmi beş", "vb." yerine "ve benzeri", "2026'da" yerine okunaklı biçimde).
-- Cümleleri nefes almayı kolaylaştıracak şekilde nokta ve virgüllerle doğal ritimde kur.
+Kesin Biçim ve Telaffuz Kuralları:
+- Çıktıda başlık, giriş açıklaması, kapanış notu veya ek yorum bulunmasın; doğrudan ilk konuşma satırıyla başla.
+- Her konuşma turu yalnızca "Sunucu: " veya "Konuk: " ön ekiyle başlasın.
+- Kalın yazı, italik, başlık işareti, madde işareti, numaralı liste, emoji veya parantez içi sahne yönergesi kullanma.
+- Tüm sayıları, oranları, tarihleri, sembolleri ve kısaltmaları kısaltılmış halleriyle değil, doğrudan Türkçe konuşma dilindeki tam okunuşlarıyla yaz.
+- Metinde geçen İngilizce veya yabancı kökenli tüm özel isimleri, kişi adlarını, marka ve model adlarını, kısaltmaları ve teknik terimleri özgün yabancı yazımıyla bırakma; Türkçe okunduğu gibi telaffuzuna uygun harflerle yaz.
+- Tüm cümleleri seslendirme motorunun nefes duraklarını doğru yakalayacağı doğal uzunlukta ve nokta ile virgül dengesine dikkat ederek kur.
         """.trimIndent()
     }
 

@@ -601,7 +601,7 @@ fun VoicePickerDialog(
                         item {
                             VoiceOptionRow(
                                 title = stringResource(R.string.label_system_default_voice),
-                                subtitle = "Cihaz varsayılan yerel TTS sesi",
+                                subtitle = stringResource(R.string.label_system_default_voice_subtitle),
                                 isSelected = selectedVoiceName == null,
                                 isPreviewing = false,
                                 showPreviewButton = false,

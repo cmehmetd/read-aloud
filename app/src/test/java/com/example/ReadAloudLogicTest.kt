@@ -35,6 +35,10 @@ class ReadAloudLogicTest {
         assertTrue(prompt.contains("Kuantum Bilgisayarlar"))
         assertTrue(prompt.contains("Sunucu:"))
         assertTrue(prompt.contains("Konuk:"))
+        assertTrue(prompt.contains("İngilizce"))
+        assertTrue(prompt.contains("telaffuzuna"))
+        assertTrue(prompt.contains("okunuşlarıyla"))
+        assertFalse(prompt.contains("örneğin"))
     }
 
     @Test
