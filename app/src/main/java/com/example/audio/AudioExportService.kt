@@ -83,7 +83,7 @@ class AudioExportService : Service() {
                 }
             )
 
-            val savedFileName = OfflineAudioExporter.exportSegments(
+            val savedResult = OfflineAudioExporter.exportSegments(
                 context = applicationContext,
                 segmentFiles = segmentFiles,
                 format = request.format,
@@ -99,11 +99,19 @@ class AudioExportService : Service() {
                 }
             )
 
-            val successMsg = getString(R.string.msg_saved_successfully, savedFileName)
-            AudioExportCoordinator.finishSuccess(successMsg)
+            val successMsg = getString(R.string.msg_saved_successfully, savedResult.fileName)
+            val trackItem = savedResult.uriString?.let { uriStr ->
+                com.example.model.AudioTrackItem(
+                    uriString = uriStr,
+                    title = savedResult.fileName,
+                    subtitle = request.format.label,
+                    isUserDeletable = true
+                )
+            }
+            AudioExportCoordinator.finishSuccess(successMsg, trackItem)
             postResultNotification(
                 title = getString(R.string.notif_export_complete_title),
-                message = savedFileName
+                message = savedResult.fileName
             )
         } catch (t: Throwable) {
             val errorMsg = getString(

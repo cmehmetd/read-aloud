@@ -31,6 +31,8 @@ class SettingsRepository(private val context: Context) {
         val SELECTED_VOICE = stringPreferencesKey("selected_voice")
         val HOST_VOICE = stringPreferencesKey("host_voice")
         val GUEST_VOICE = stringPreferencesKey("guest_voice")
+        val CUSTOM_TEXT_PROMPT = stringPreferencesKey("custom_text_prompt")
+        val CUSTOM_PODCAST_PROMPT = stringPreferencesKey("custom_podcast_prompt")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -52,7 +54,9 @@ class SettingsRepository(private val context: Context) {
             speechPitch = (prefs[Keys.SPEECH_PITCH] ?: 1.0f).coerceIn(0.5f, 2.0f),
             selectedVoiceName = prefs[Keys.SELECTED_VOICE],
             hostVoiceName = prefs[Keys.HOST_VOICE],
-            guestVoiceName = prefs[Keys.GUEST_VOICE]
+            guestVoiceName = prefs[Keys.GUEST_VOICE],
+            customTextPrompt = prefs[Keys.CUSTOM_TEXT_PROMPT],
+            customPodcastPrompt = prefs[Keys.CUSTOM_PODCAST_PROMPT]
         )
     }
 
@@ -102,6 +106,20 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit {
             if (voiceName == null) it.remove(Keys.GUEST_VOICE)
             else it[Keys.GUEST_VOICE] = voiceName
+        }
+    }
+
+    suspend fun setCustomTextPrompt(prompt: String?) {
+        context.dataStore.edit {
+            if (prompt.isNullOrBlank()) it.remove(Keys.CUSTOM_TEXT_PROMPT)
+            else it[Keys.CUSTOM_TEXT_PROMPT] = prompt
+        }
+    }
+
+    suspend fun setCustomPodcastPrompt(prompt: String?) {
+        context.dataStore.edit {
+            if (prompt.isNullOrBlank()) it.remove(Keys.CUSTOM_PODCAST_PROMPT)
+            else it[Keys.CUSTOM_PODCAST_PROMPT] = prompt
         }
     }
 

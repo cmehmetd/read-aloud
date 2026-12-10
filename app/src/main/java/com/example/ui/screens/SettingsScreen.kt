@@ -13,15 +13,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,16 +37,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.audio.PromptTemplates
 import com.example.model.AppSettings
 import com.example.model.AudioFormat
 import com.example.model.ThemeMode
+
+private enum class EditingPromptType {
+    TEXT,
+    PODCAST
+}
 
 @Composable
 fun SettingsScreen(
@@ -48,15 +64,19 @@ fun SettingsScreen(
     onPickSaveLocation: () -> Unit,
     onTogglePodcastMode: (Boolean) -> Unit,
     onSelectAudioFormat: (AudioFormat) -> Unit,
+    onSaveCustomTextPrompt: (String?) -> Unit,
+    onSaveCustomPodcastPrompt: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var themeMenuExpanded by remember { mutableStateOf(false) }
     var formatMenuExpanded by remember { mutableStateOf(false) }
+    var editingPromptType by remember { mutableStateOf<EditingPromptType?>(null) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -208,6 +228,225 @@ fun SettingsScreen(
                                 formatMenuExpanded = false
                             }
                         )
+                    }
+                }
+            }
+        }
+
+        // 5. Metin Seslendirme Promptu
+        PromptSettingsRow(
+            title = stringResource(R.string.label_text_prompt_title),
+            isCustomized = !settings.customTextPrompt.isNullOrBlank(),
+            onClick = { editingPromptType = EditingPromptType.TEXT },
+            testTag = "settings_text_prompt_row"
+        )
+
+        // 6. Podcast Promptu
+        PromptSettingsRow(
+            title = stringResource(R.string.label_podcast_prompt_title),
+            isCustomized = !settings.customPodcastPrompt.isNullOrBlank(),
+            onClick = { editingPromptType = EditingPromptType.PODCAST },
+            testTag = "settings_podcast_prompt_row"
+        )
+    }
+
+    when (editingPromptType) {
+        EditingPromptType.TEXT -> {
+            PromptEditorDialog(
+                title = stringResource(R.string.label_text_prompt_title),
+                initialText = settings.customTextPrompt?.takeIf { it.isNotBlank() }
+                    ?: PromptTemplates.DEFAULT_TEXT_PROMPT,
+                defaultText = PromptTemplates.DEFAULT_TEXT_PROMPT,
+                onSave = { updated ->
+                    val trimmed = updated.trim()
+                    if (trimmed == PromptTemplates.DEFAULT_TEXT_PROMPT.trim() || trimmed.isEmpty()) {
+                        onSaveCustomTextPrompt(null)
+                    } else {
+                        onSaveCustomTextPrompt(trimmed)
+                    }
+                    editingPromptType = null
+                },
+                onResetToDefault = {
+                    onSaveCustomTextPrompt(null)
+                    editingPromptType = null
+                },
+                onDismiss = { editingPromptType = null }
+            )
+        }
+
+        EditingPromptType.PODCAST -> {
+            PromptEditorDialog(
+                title = stringResource(R.string.label_podcast_prompt_title),
+                initialText = settings.customPodcastPrompt?.takeIf { it.isNotBlank() }
+                    ?: PromptTemplates.DEFAULT_PODCAST_PROMPT,
+                defaultText = PromptTemplates.DEFAULT_PODCAST_PROMPT,
+                onSave = { updated ->
+                    val trimmed = updated.trim()
+                    if (trimmed == PromptTemplates.DEFAULT_PODCAST_PROMPT.trim() || trimmed.isEmpty()) {
+                        onSaveCustomPodcastPrompt(null)
+                    } else {
+                        onSaveCustomPodcastPrompt(trimmed)
+                    }
+                    editingPromptType = null
+                },
+                onResetToDefault = {
+                    onSaveCustomPodcastPrompt(null)
+                    editingPromptType = null
+                },
+                onDismiss = { editingPromptType = null }
+            )
+        }
+
+        null -> Unit
+    }
+}
+
+@Composable
+private fun PromptSettingsRow(
+    title: String,
+    isCustomized: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    SettingsRowContainer(
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = stringResource(
+                    if (isCustomized) R.string.label_prompt_custom else R.string.label_prompt_default
+                ),
+                color = if (isCustomized) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.Outlined.Edit,
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun PromptEditorDialog(
+    title: String,
+    initialText: String,
+    defaultText: String,
+    onSave: (String) -> Unit,
+    onResetToDefault: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+    val scrollState = rememberScrollState()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.label_prompt_placeholder_hint),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(12.dp)
+                ) {
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                            .testTag("prompt_editor_input")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = {
+                            draft = defaultText
+                            onResetToDefault()
+                        },
+                        modifier = Modifier.testTag("prompt_reset_default_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.RestartAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.label_reset_default_prompt),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onDismiss) {
+                            Text(
+                                text = stringResource(R.string.label_cancel),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = { onSave(draft) },
+                            modifier = Modifier.testTag("prompt_save_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.label_save),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }

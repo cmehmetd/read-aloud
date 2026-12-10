@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Stop
@@ -428,6 +429,15 @@ fun ReadAloudBottomBar(
                 iconSize = 36.dp,
                 onClick = { onSelectTab(AppTab.DOCUMENT) },
                 testTag = "nav_tab_document",
+                modifier = Modifier.weight(1f)
+            )
+            BottomNavIconItem(
+                icon = Icons.Outlined.Headphones,
+                contentDescription = stringResource(R.string.cd_tab_player),
+                selected = activeTab == AppTab.PLAYER,
+                iconSize = 36.dp,
+                onClick = { onSelectTab(AppTab.PLAYER) },
+                testTag = "nav_tab_player",
                 modifier = Modifier.weight(1f)
             )
             BottomNavIconItem(

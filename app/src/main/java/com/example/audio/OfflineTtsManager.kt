@@ -127,15 +127,12 @@ class OfflineTtsManager(context: Context) {
             emptyList()
         }
 
-        // Only keep genuinely installed local offline voices (exclude all network voices)
-        val offlineInstalled = rawVoices.filter { voice ->
+        // Keep installed local offline voices AND network voices (exclude only un-downloaded local packs)
+        val usableVoices = rawVoices.filter { voice ->
             val features = voice.features.orEmpty()
-            !voice.isNetworkConnectionRequired &&
+            voice.isNetworkConnectionRequired ||
                 !features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
-        }
-        val usableVoices = offlineInstalled.ifEmpty {
-            rawVoices.filter { voice -> !voice.isNetworkConnectionRequired }
-        }
+        }.ifEmpty { rawVoices }
 
         val trLocale = Locale.forLanguageTag("tr")
         val sortedVoices = usableVoices.sortedWith(
@@ -148,6 +145,7 @@ class OfflineTtsManager(context: Context) {
                     }
                 },
                 { it.locale.getDisplayLanguage(trLocale) },
+                { it.isNetworkConnectionRequired },
                 { it.name }
             )
         )

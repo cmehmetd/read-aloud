@@ -3,6 +3,7 @@ package com.example.model
 enum class AppTab {
     VOICE,
     DOCUMENT,
+    PLAYER,
     SETTINGS
 }
 
@@ -36,7 +37,9 @@ data class AppSettings(
     val speechPitch: Float = 1.0f,
     val selectedVoiceName: String? = null,
     val hostVoiceName: String? = null,
-    val guestVoiceName: String? = null
+    val guestVoiceName: String? = null,
+    val customTextPrompt: String? = null,
+    val customPodcastPrompt: String? = null
 )
 
 data class PodcastTurn(
@@ -50,11 +53,27 @@ data class ExportProgressState(
     val progress: Float = 0f
 )
 
+data class AudioTrackItem(
+    val uriString: String,
+    val title: String,
+    val subtitle: String,
+    val isUserDeletable: Boolean = false
+)
+
+data class PlayerPlaybackState(
+    val currentTrack: AudioTrackItem? = null,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f
+)
+
 data class ReadAloudUiState(
     val activeTab: AppTab = AppTab.VOICE,
     val settings: AppSettings = AppSettings(),
     val availableVoices: List<LocalVoiceOption> = emptyList(),
     val isTtsReady: Boolean = false,
+    val textTopic: String = "",
     val inputText: String = "",
     val selectedFileName: String? = null,
     val extractedFileText: String = "",
@@ -64,5 +83,8 @@ data class ReadAloudUiState(
     val isPlaying: Boolean = false,
     val previewingVoiceName: String? = null,
     val exportProgress: ExportProgressState = ExportProgressState(),
-    val activeSpeakerLabel: String? = null
+    val activeSpeakerLabel: String? = null,
+    val savedTracks: List<AudioTrackItem> = emptyList(),
+    val isLoadingTracks: Boolean = false,
+    val playerState: PlayerPlaybackState = PlayerPlaybackState()
 )

@@ -40,6 +40,7 @@ import com.example.ui.ReadAloudViewModel
 import com.example.ui.components.ExportProgressBanner
 import com.example.ui.components.ReadAloudBottomBar
 import com.example.ui.screens.DocumentScreen
+import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.PodcastScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VoiceTextScreen
@@ -100,6 +101,14 @@ fun ReadAloudApp(
     ) { uri ->
         if (uri != null) {
             viewModel.onFilePicked(uri)
+        }
+    }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onExternalAudioPicked(uri)
         }
     }
 
@@ -179,6 +188,8 @@ fun ReadAloudApp(
                         } else {
                             VoiceTextScreen(
                                 uiState = uiState,
+                                onTopicChange = viewModel::updateTextTopic,
+                                onCopyPromptClick = viewModel::copyTextPromptToClipboard,
                                 onTextChange = viewModel::updateInputText,
                                 onSelectVoice = viewModel::setSelectedVoice,
                                 onPreviewVoice = viewModel::previewVoice,
@@ -210,6 +221,23 @@ fun ReadAloudApp(
                         )
                     }
 
+                    AppTab.PLAYER -> {
+                        PlayerScreen(
+                            uiState = uiState,
+                            onOpenAudioFileClick = {
+                                audioPickerLauncher.launch(arrayOf("audio/*"))
+                            },
+                            onRefreshTracksClick = viewModel::refreshSavedTracks,
+                            onSelectTrack = viewModel::playSavedTrack,
+                            onDeleteTrack = viewModel::deleteSavedTrack,
+                            onTogglePlayPause = viewModel::togglePlayerPlayPause,
+                            onSeekTo = viewModel::seekPlayerTo,
+                            onSkipBy = viewModel::skipPlayerBy,
+                            onStopClick = viewModel::stopPlayer,
+                            onSpeedChange = viewModel::setPlayerSpeed
+                        )
+                    }
+
                     AppTab.SETTINGS -> {
                         Column(modifier = Modifier.fillMaxSize()) {
                             ExportProgressBanner(exportProgress = uiState.exportProgress)
@@ -219,6 +247,8 @@ fun ReadAloudApp(
                                 onPickSaveLocation = { folderPickerLauncher.launch(null) },
                                 onTogglePodcastMode = viewModel::setPodcastMode,
                                 onSelectAudioFormat = viewModel::setAudioFormat,
+                                onSaveCustomTextPrompt = viewModel::setCustomTextPrompt,
+                                onSaveCustomPodcastPrompt = viewModel::setCustomPodcastPrompt,
                                 modifier = Modifier.weight(1f)
                             )
                         }

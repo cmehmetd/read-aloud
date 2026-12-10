@@ -2,6 +2,7 @@ package com.example
 
 import com.example.audio.OfflineAudioExporter
 import com.example.audio.PodcastScriptParser
+import com.example.audio.PromptTemplates
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,8 +38,30 @@ class ReadAloudLogicTest {
         assertTrue(prompt.contains("Konuk:"))
         assertTrue(prompt.contains("İngilizce"))
         assertTrue(prompt.contains("telaffuzuna"))
-        assertTrue(prompt.contains("okunuşlarıyla"))
+        assertTrue(prompt.contains("karşı karşıya") || prompt.contains("karşılıklı"))
         assertFalse(prompt.contains("örneğin"))
+        assertFalse(prompt.contains(PromptTemplates.TOPIC_PLACEHOLDER))
+    }
+
+    @Test
+    fun promptTemplates_supportsTextPromptAndCustomOverrides() {
+        val textPrompt = PromptTemplates.formatTextPrompt("Yapay Zeka Etiği")
+        assertTrue(textPrompt.contains("Yapay Zeka Etiği"))
+        assertTrue(textPrompt.contains("telaffuzuna"))
+        assertFalse(textPrompt.contains(PromptTemplates.TOPIC_PLACEHOLDER))
+
+        val customWithPlaceholder = PromptTemplates.formatPodcastPrompt(
+            topic = "Uzay Madenciliği",
+            customTemplate = "Özel şablon {KONU} hakkında yaz."
+        )
+        assertEquals("Özel şablon Uzay Madenciliği hakkında yaz.", customWithPlaceholder)
+
+        val customWithoutPlaceholder = PromptTemplates.formatTextPrompt(
+            topic = "Derin Denizler",
+            customTemplate = "Kısa anlatım yaz."
+        )
+        assertTrue(customWithoutPlaceholder.contains("Kısa anlatım yaz."))
+        assertTrue(customWithoutPlaceholder.contains("Konu: Derin Denizler"))
     }
 
     @Test

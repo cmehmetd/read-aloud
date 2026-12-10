@@ -27,6 +27,11 @@ import java.util.Locale
 
 object OfflineAudioExporter {
 
+    data class SavedAudioResult(
+        val fileName: String,
+        val uriString: String?
+    )
+
     internal data class WavAudioData(
         val sampleRate: Int,
         val numChannels: Int,
@@ -42,7 +47,7 @@ object OfflineAudioExporter {
         filePrefix: String,
         insertPauseBetweenSegments: Boolean,
         onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
-    ): String = withContext(Dispatchers.IO) {
+    ): SavedAudioResult = withContext(Dispatchers.IO) {
         if (segmentFiles.isEmpty()) {
             throw IllegalStateException("Dışa aktarılacak ses bulunamadı")
         }
@@ -114,7 +119,7 @@ object OfflineAudioExporter {
                 .ifBlank { "read_aloud" }
             val finalFileName = "${safePrefix}_$timestamp.${format.extension}"
 
-            saveFileToDestination(
+            val savedUriString = saveFileToDestination(
                 context = context,
                 sourceFile = tempOutputFile,
                 fileName = finalFileName,
@@ -122,7 +127,7 @@ object OfflineAudioExporter {
                 saveTreeUriString = saveTreeUriString
             )
             onStageProgress("Tamamlandı", 1.0f)
-            finalFileName
+            SavedAudioResult(fileName = finalFileName, uriString = savedUriString)
         } finally {
             tempOutputFile.delete()
         }
@@ -549,7 +554,7 @@ object OfflineAudioExporter {
         fileName: String,
         mimeType: String,
         saveTreeUriString: String?
-    ) {
+    ): String? {
         val resolver = context.contentResolver
 
         if (!saveTreeUriString.isNullOrBlank()) {
@@ -568,7 +573,7 @@ object OfflineAudioExporter {
             resolver.openOutputStream(targetDocUri)?.use { out ->
                 copyFileToStream(sourceFile, out)
             } ?: throw IllegalStateException("Hedef dosya akışı açılamadı")
-            return
+            return targetDocUri.toString()
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -587,6 +592,7 @@ object OfflineAudioExporter {
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
+                return uri.toString()
             } catch (t: Throwable) {
                 resolver.delete(uri, null, null)
                 throw t
@@ -600,6 +606,7 @@ object OfflineAudioExporter {
             FileOutputStream(dest).use { out ->
                 copyFileToStream(sourceFile, out)
             }
+            return Uri.fromFile(dest).toString()
         }
     }
 

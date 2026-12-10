@@ -36,6 +36,9 @@ object AudioExportCoordinator {
     private val _exportMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val exportMessages: SharedFlow<String> = _exportMessages.asSharedFlow()
 
+    private val _savedTrackEvents = MutableSharedFlow<com.example.model.AudioTrackItem>(extraBufferCapacity = 4)
+    val savedTrackEvents: SharedFlow<com.example.model.AudioTrackItem> = _savedTrackEvents.asSharedFlow()
+
     fun getOrCreateTtsManager(context: Context): OfflineTtsManager {
         return ttsManagerInstance ?: synchronized(this) {
             ttsManagerInstance ?: OfflineTtsManager(context.applicationContext).also {
@@ -73,9 +76,15 @@ object AudioExportCoordinator {
         )
     }
 
-    internal fun finishSuccess(message: String) {
+    internal fun finishSuccess(
+        message: String,
+        savedTrack: com.example.model.AudioTrackItem? = null
+    ) {
         _exportProgress.value = ExportProgressState(isExporting = false)
         _exportMessages.tryEmit(message)
+        if (savedTrack != null) {
+            _savedTrackEvents.tryEmit(savedTrack)
+        }
     }
 
     internal fun finishError(message: String) {

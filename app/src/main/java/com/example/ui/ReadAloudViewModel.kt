@@ -11,12 +11,19 @@ import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.audio.AudioExportCoordinator
 import com.example.audio.AudioExportRequest
+import com.example.audio.InAppAudioPlayer
 import com.example.audio.PodcastScriptParser
+import com.example.audio.PromptTemplates
 import com.example.data.DocumentParser
 import com.example.data.SettingsRepository
 import com.example.data.UnsupportedFileException
+import com.example.model.AppSettings
 import com.example.model.AppTab
 import com.example.model.AudioFormat
+import com.example.model.AudioTrackItem
+import com.example.model.ExportProgressState
+import com.example.model.LocalVoiceOption
+import com.example.model.PlayerPlaybackState
 import com.example.model.ReadAloudUiState
 import com.example.model.ThemeMode
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -34,6 +43,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
     private val appContext = application.applicationContext
     private val settingsRepository = SettingsRepository(appContext)
     private val ttsManager = AudioExportCoordinator.getOrCreateTtsManager(appContext)
+    private val inAppPlayer = InAppAudioPlayer(appContext)
 
     private val _uiState = MutableStateFlow(ReadAloudUiState())
     val uiState: StateFlow<ReadAloudUiState> = _uiState.asStateFlow()
@@ -50,16 +60,18 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
                 ttsManager.isPlaying,
                 ttsManager.previewingVoiceName,
                 ttsManager.activeSpeakerLabel,
-                AudioExportCoordinator.exportProgress
+                AudioExportCoordinator.exportProgress,
+                inAppPlayer.playbackState
             ) { values ->
-                val settings = values[0] as com.example.model.AppSettings
+                val settings = values[0] as AppSettings
                 @Suppress("UNCHECKED_CAST")
-                val voices = values[1] as List<com.example.model.LocalVoiceOption>
+                val voices = values[1] as List<LocalVoiceOption>
                 val isReady = values[2] as Boolean
                 val isPlaying = values[3] as Boolean
                 val previewingVoice = values[4] as String?
                 val speakerLabel = values[5] as String?
-                val exportProgress = values[6] as com.example.model.ExportProgressState
+                val exportProgress = values[6] as ExportProgressState
+                val playerState = values[7] as PlayerPlaybackState
 
                 _uiState.value.copy(
                     settings = settings,
@@ -68,7 +80,8 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
                     isPlaying = isPlaying,
                     previewingVoiceName = previewingVoice,
                     activeSpeakerLabel = speakerLabel,
-                    exportProgress = exportProgress
+                    exportProgress = exportProgress,
+                    playerState = playerState
                 )
             }.collect { updated ->
                 _uiState.value = updated
@@ -76,14 +89,42 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
+            settingsRepository.settingsFlow
+                .map { it.saveTreeUri }
+                .distinctUntilChanged()
+                .collect { treeUri ->
+                    loadTracksForFolder(treeUri)
+                }
+        }
+
+        viewModelScope.launch {
             AudioExportCoordinator.exportMessages.collect { msg ->
                 _messages.tryEmit(msg)
+            }
+        }
+
+        viewModelScope.launch {
+            AudioExportCoordinator.savedTrackEvents.collect { newTrack ->
+                _uiState.update { state ->
+                    val deduplicated = listOf(newTrack) + state.savedTracks.filterNot {
+                        it.uriString == newTrack.uriString
+                    }
+                    state.copy(savedTracks = deduplicated)
+                }
+                loadTracksForFolder(_uiState.value.settings.saveTreeUri)
             }
         }
     }
 
     fun selectTab(tab: AppTab) {
         _uiState.update { it.copy(activeTab = tab) }
+        if (tab == AppTab.PLAYER) {
+            refreshSavedTracks()
+        }
+    }
+
+    fun updateTextTopic(topic: String) {
+        _uiState.update { it.copy(textTopic = topic) }
     }
 
     fun updateInputText(text: String) {
@@ -142,6 +183,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun previewVoice(voiceName: String) {
+        inAppPlayer.pause()
         val settings = _uiState.value.settings
         ttsManager.previewVoice(
             voiceName = voiceName,
@@ -168,6 +210,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             _messages.tryEmit(appContext.getString(R.string.msg_empty_text))
             return
         }
+        inAppPlayer.pause()
         ttsManager.speakText(
             text = text,
             voiceName = state.settings.selectedVoiceName,
@@ -188,6 +231,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             _messages.tryEmit(appContext.getString(R.string.msg_file_empty))
             return
         }
+        inAppPlayer.pause()
         ttsManager.speakText(
             text = text,
             voiceName = state.settings.selectedVoiceName,
@@ -213,6 +257,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             _messages.tryEmit(appContext.getString(R.string.msg_empty_podcast))
             return
         }
+        inAppPlayer.pause()
         val defaultGuestVoice = state.settings.guestVoiceName ?: state.settings.hostVoiceName
         ttsManager.speakPodcast(
             turns = turns,
@@ -224,13 +269,31 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    fun copyTextPromptToClipboard() {
+        val topic = _uiState.value.textTopic.trim()
+        if (topic.isEmpty()) {
+            _messages.tryEmit(appContext.getString(R.string.msg_enter_text_topic_first))
+            return
+        }
+        val prompt = PromptTemplates.formatTextPrompt(
+            topic = topic,
+            customTemplate = _uiState.value.settings.customTextPrompt
+        )
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("ReadAloud Text Prompt", prompt))
+        _messages.tryEmit(appContext.getString(R.string.msg_prompt_copied))
+    }
+
     fun copyPodcastPromptToClipboard() {
         val topic = _uiState.value.podcastTopic.trim()
         if (topic.isEmpty()) {
             _messages.tryEmit(appContext.getString(R.string.msg_enter_topic_first))
             return
         }
-        val prompt = PodcastScriptParser.buildPodcastPrompt(topic)
+        val prompt = PodcastScriptParser.buildPodcastPrompt(
+            topic = topic,
+            customTemplate = _uiState.value.settings.customPodcastPrompt
+        )
         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("ReadAloud Podcast Prompt", prompt))
         _messages.tryEmit(appContext.getString(R.string.msg_prompt_copied))
@@ -281,7 +344,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
                     return
                 }
                 segments = listOf(state.settings.selectedVoiceName to text)
-                prefix = "seslendirme"
+                prefix = state.textTopic.ifBlank { "seslendirme" }
                 isMultiTurn = false
             }
         }
@@ -302,6 +365,84 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             speechPitch = state.settings.speechPitch
         )
         AudioExportCoordinator.startBackgroundExport(appContext, request)
+    }
+
+    fun refreshSavedTracks() {
+        loadTracksForFolder(_uiState.value.settings.saveTreeUri)
+    }
+
+    private fun loadTracksForFolder(saveTreeUri: String?) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingTracks = true) }
+            val loaded = InAppAudioPlayer.loadSavedTracks(appContext, saveTreeUri)
+            _uiState.update { state ->
+                // Preserve externally picked tracks that aren't in Downloads/SAF
+                val externalPicked = state.savedTracks.filter { !it.isUserDeletable }
+                val merged = (externalPicked + loaded).distinctBy { it.uriString }
+                state.copy(savedTracks = merged, isLoadingTracks = false)
+            }
+        }
+    }
+
+    fun playSavedTrack(track: AudioTrackItem) {
+        ttsManager.stopPlayback()
+        inAppPlayer.playTrack(track) { err ->
+            _messages.tryEmit(err)
+        }
+    }
+
+    fun onExternalAudioPicked(uri: Uri) {
+        val track = InAppAudioPlayer.buildTrackFromPickedUri(appContext, uri)
+        _uiState.update { state ->
+            val updated = listOf(track) + state.savedTracks.filterNot { it.uriString == track.uriString }
+            state.copy(savedTracks = updated)
+        }
+        playSavedTrack(track)
+    }
+
+    fun togglePlayerPlayPause() {
+        val current = _uiState.value.playerState.currentTrack
+        if (current != null) {
+            ttsManager.stopPlayback()
+            inAppPlayer.togglePlayPause()
+        } else {
+            _uiState.value.savedTracks.firstOrNull()?.let { first ->
+                playSavedTrack(first)
+            }
+        }
+    }
+
+    fun seekPlayerTo(positionMs: Long) {
+        inAppPlayer.seekTo(positionMs)
+    }
+
+    fun skipPlayerBy(deltaMs: Long) {
+        inAppPlayer.skipBy(deltaMs)
+    }
+
+    fun setPlayerSpeed(speed: Float) {
+        inAppPlayer.setPlaybackSpeed(speed)
+    }
+
+    fun stopPlayer() {
+        inAppPlayer.stop()
+    }
+
+    fun deleteSavedTrack(track: AudioTrackItem) {
+        viewModelScope.launch {
+            if (_uiState.value.playerState.currentTrack?.uriString == track.uriString) {
+                inAppPlayer.stop()
+            }
+            val deleted = InAppAudioPlayer.deleteTrack(appContext, track)
+            if (deleted) {
+                _uiState.update { state ->
+                    state.copy(savedTracks = state.savedTracks.filterNot { it.uriString == track.uriString })
+                }
+                _messages.tryEmit(appContext.getString(R.string.msg_track_deleted))
+            } else {
+                _messages.tryEmit(appContext.getString(R.string.msg_track_delete_failed))
+            }
+        }
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -349,8 +490,31 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { settingsRepository.setGuestVoice(voiceName) }
     }
 
+    fun setCustomTextPrompt(prompt: String?) {
+        viewModelScope.launch {
+            settingsRepository.setCustomTextPrompt(prompt)
+            _messages.tryEmit(
+                appContext.getString(
+                    if (prompt == null) R.string.msg_prompt_reset else R.string.msg_prompt_saved
+                )
+            )
+        }
+    }
+
+    fun setCustomPodcastPrompt(prompt: String?) {
+        viewModelScope.launch {
+            settingsRepository.setCustomPodcastPrompt(prompt)
+            _messages.tryEmit(
+                appContext.getString(
+                    if (prompt == null) R.string.msg_prompt_reset else R.string.msg_prompt_saved
+                )
+            )
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        inAppPlayer.release()
         if (!_uiState.value.exportProgress.isExporting) {
             ttsManager.stopPlayback()
         }
