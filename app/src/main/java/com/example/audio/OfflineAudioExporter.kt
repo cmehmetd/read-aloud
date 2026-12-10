@@ -59,9 +59,19 @@ object OfflineAudioExporter {
             pauseMs = if (insertPauseBetweenSegments) 280 else 60
         )
 
-        if (!hasAudibleSamples(combinedPcm)) {
-            throw IllegalStateException("Seçili ses ile ses verisi üretilemedi. Lütfen başka bir yerel ses seçin.")
+        val normalizedPcm = normalizeQuietAudio(combinedPcm)
+        if (!hasAudibleSamples(normalizedPcm)) {
+            throw IllegalStateException("Seçili ses ile ses verisi üretilemedi. Lütfen başka bir ses seçin.")
         }
+
+        // Add subtle leading/trailing silence so Bluetooth A2DP headphones don't clip the beginning when waking from idle
+        val exportPcm = wrapWithLeadTrailSilence(
+            samples = normalizedPcm,
+            sampleRate = targetSampleRate,
+            channels = targetChannels,
+            leadMs = 350,
+            trailMs = 200
+        )
 
         val tempDir = File(context.cacheDir, "export_tmp").apply { mkdirs() }
         val tempOutputFile = File(tempDir, "export_${System.currentTimeMillis()}.${format.extension}")
@@ -70,11 +80,12 @@ object OfflineAudioExporter {
             when (format) {
                 AudioFormat.WAV -> {
                     onStageProgress("WAV dosyası hazırlanıyor...", 0.85f)
+                    val stereoWav = convertChannels(exportPcm, targetChannels, 2)
                     writeWavFile(
                         file = tempOutputFile,
-                        samples = combinedPcm,
+                        samples = stereoWav,
                         sampleRate = targetSampleRate,
-                        numChannels = targetChannels
+                        numChannels = 2
                     )
                 }
 
@@ -82,7 +93,7 @@ object OfflineAudioExporter {
                     onStageProgress("M4A formatına dönüştürülüyor...", 0.82f)
                     encodePcmToM4a(
                         outputFile = tempOutputFile,
-                        samples = combinedPcm,
+                        samples = exportPcm,
                         sampleRate = targetSampleRate,
                         numChannels = targetChannels
                     )
@@ -252,7 +263,40 @@ object OfflineAudioExporter {
         return result
     }
 
-    private fun convertChannels(input: ShortArray, srcChannels: Int, dstChannels: Int): ShortArray {
+    internal fun normalizeQuietAudio(samples: ShortArray): ShortArray {
+        if (samples.isEmpty()) return samples
+        var peak = 0
+        for (sample in samples) {
+            val absSample = kotlin.math.abs(sample.toInt())
+            if (absSample > peak) peak = absSample
+        }
+        if (peak == 0 || peak >= 18_000) return samples
+
+        val targetPeak = 24_000.0
+        val gain = (targetPeak / peak.toDouble()).coerceIn(1.0, 3.0)
+        return ShortArray(samples.size) { index ->
+            (samples[index].toDouble() * gain)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+        }
+    }
+
+    internal fun wrapWithLeadTrailSilence(
+        samples: ShortArray,
+        sampleRate: Int,
+        channels: Int,
+        leadMs: Int,
+        trailMs: Int
+    ): ShortArray {
+        val leadSamples = ((sampleRate * leadMs) / 1000) * channels
+        val trailSamples = ((sampleRate * trailMs) / 1000) * channels
+        val out = ShortArray(leadSamples + samples.size + trailSamples)
+        System.arraycopy(samples, 0, out, leadSamples, samples.size)
+        return out
+    }
+
+    internal fun convertChannels(input: ShortArray, srcChannels: Int, dstChannels: Int): ShortArray {
         if (srcChannels == dstChannels) return input
         return if (srcChannels == 1 && dstChannels == 2) {
             ShortArray(input.size * 2).also { out ->
@@ -272,7 +316,7 @@ object OfflineAudioExporter {
         }
     }
 
-    private fun resamplePcm(
+    internal fun resamplePcm(
         input: ShortArray,
         channels: Int,
         srcRate: Int,
@@ -343,20 +387,22 @@ object OfflineAudioExporter {
             throw IllegalStateException("Kodlanacak ses verisi boş")
         }
 
-        // Standardize to 44100 Hz for universal Android AAC-LC encoder + MPEG4Writer compatibility
+        // Standardize to 44100 Hz Stereo for universal Android AAC-LC encoder & Bluetooth A2DP playback compatibility
         val aacSampleRate = 44100
-        val aacSamples = resamplePcm(samples, numChannels, sampleRate, aacSampleRate)
+        val aacChannels = 2
+        val stereoSamples = convertChannels(samples, numChannels, aacChannels)
+        val aacSamples = resamplePcm(stereoSamples, aacChannels, sampleRate, aacSampleRate)
 
         val pcmBytes = ByteArray(aacSamples.size * 2)
         ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(aacSamples)
 
-        val bytesPerFrame = numChannels * 2
+        val bytesPerFrame = aacChannels * 2
         val aacFrameBytes = 1024 * bytesPerFrame
 
         val format = MediaFormat.createAudioFormat(
             MediaFormat.MIMETYPE_AUDIO_AAC,
             aacSampleRate,
-            numChannels
+            aacChannels
         ).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, 128_000)

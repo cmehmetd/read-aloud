@@ -67,6 +67,15 @@ class ReadAloudLogicTest {
             assertTrue(combined.size > samples.size * 2)
             assertTrue(OfflineAudioExporter.hasAudibleSamples(combined))
             assertFalse(OfflineAudioExporter.hasAudibleSamples(ShortArray(100)))
+
+            val quiet = shortArrayOf(1000, -1000)
+            val normalized = OfflineAudioExporter.normalizeQuietAudio(quiet)
+            assertTrue(normalized[0] > quiet[0])
+            val stereo = OfflineAudioExporter.convertChannels(normalized, 1, 2)
+            assertEquals(4, stereo.size)
+            assertEquals(stereo[0], stereo[1])
+            val wrapped = OfflineAudioExporter.wrapWithLeadTrailSilence(stereo, 44100, 2, 100, 50)
+            assertTrue(wrapped.size > stereo.size)
         } finally {
             tempFile.delete()
         }

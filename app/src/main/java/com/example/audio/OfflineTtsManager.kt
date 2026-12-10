@@ -53,7 +53,7 @@ class OfflineTtsManager(context: Context) {
 
     private val speechMediaAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
 
     private val _isReady = MutableStateFlow(false)
@@ -432,7 +432,7 @@ class OfflineTtsManager(context: Context) {
             playWavViaAudioTrack(
                 wavFile = tempFile,
                 preferredDevice = preferredDevice,
-                preRollMs = if (includeBtWakeupPreRoll && preferredDevice != null) 250 else 60
+                preRollMs = if (includeBtWakeupPreRoll && preferredDevice != null) 450 else 80
             )
         } catch (_: Exception) {
             false
@@ -451,21 +451,28 @@ class OfflineTtsManager(context: Context) {
             return@withContext false
         }
 
-        val channelConfig = if (wav.numChannels == 2) {
-            AudioFormat.CHANNEL_OUT_STEREO
-        } else {
-            AudioFormat.CHANNEL_OUT_MONO
-        }
-        val frameSize = wav.numChannels * 2
+        val targetSampleRate = 44100
+        val targetChannels = 2
+        val normalized = OfflineAudioExporter.normalizeQuietAudio(wav.pcmSamples)
+        val stereo = OfflineAudioExporter.convertChannels(normalized, wav.numChannels, targetChannels)
+        val resampled = OfflineAudioExporter.resamplePcm(
+            input = stereo,
+            channels = targetChannels,
+            srcRate = wav.sampleRate,
+            dstRate = targetSampleRate
+        )
+
+        val channelConfig = AudioFormat.CHANNEL_OUT_STEREO
+        val frameSize = targetChannels * 2
         val rawMinBytes = AudioTrack.getMinBufferSize(
-            wav.sampleRate,
+            targetSampleRate,
             channelConfig,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(wav.sampleRate * frameSize / 4)
+        ).coerceAtLeast(targetSampleRate * frameSize / 4)
         val bufferSizeInBytes = ((rawMinBytes + frameSize - 1) / frameSize) * frameSize
 
         val audioFormat = AudioFormat.Builder()
-            .setSampleRate(wav.sampleRate)
+            .setSampleRate(targetSampleRate)
             .setChannelMask(channelConfig)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .build()
@@ -483,10 +490,13 @@ class OfflineTtsManager(context: Context) {
 
         activeAudioTrack = track
         try {
-            val preRollSamplesCount = ((wav.sampleRate * preRollMs) / 1000) * wav.numChannels
-            val tailSilenceSamplesCount = ((wav.sampleRate * 100) / 1000) * wav.numChannels
-            val allSamples = ShortArray(preRollSamplesCount + wav.pcmSamples.size + tailSilenceSamplesCount)
-            System.arraycopy(wav.pcmSamples, 0, allSamples, preRollSamplesCount, wav.pcmSamples.size)
+            val allSamples = OfflineAudioExporter.wrapWithLeadTrailSilence(
+                samples = resampled,
+                sampleRate = targetSampleRate,
+                channels = targetChannels,
+                leadMs = preRollMs,
+                trailMs = 150
+            )
 
             track.play()
 
@@ -500,12 +510,12 @@ class OfflineTtsManager(context: Context) {
             }
 
             if (isActive && offset >= allSamples.size) {
-                val totalFrames = allSamples.size / wav.numChannels
-                val expectedDurationMs = (totalFrames * 1000L) / wav.sampleRate.coerceAtLeast(8000)
+                val totalFrames = allSamples.size / targetChannels
+                val expectedDurationMs = (totalFrames * 1000L) / targetSampleRate
                 val deadlineMs = System.currentTimeMillis() + expectedDurationMs + 1500L
                 while (isActive &&
                     track.playState == AudioTrack.PLAYSTATE_PLAYING &&
-                    track.playbackHeadPosition < totalFrames &&
+                    (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL) < totalFrames &&
                     System.currentTimeMillis() < deadlineMs
                 ) {
                     delay(25L)
@@ -534,6 +544,11 @@ class OfflineTtsManager(context: Context) {
                     it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
                         it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
                 }
+            } else {
+                null
+            }
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_BROADCAST }
             } else {
                 null
             }
