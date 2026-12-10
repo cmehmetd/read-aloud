@@ -2,6 +2,12 @@ package com.example.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -13,9 +19,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,11 +39,22 @@ class OfflineTtsManager(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ttsOperationMutex = Mutex()
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private var tts: TextToSpeech? = null
     private var voiceMap: Map<String, Voice> = emptyMap()
     private val utteranceWaiters = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private var playbackJob: Job? = null
+
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
+    private var activeFocusRequest: AudioFocusRequest? = null
+    private val legacyAudioFocusListener = AudioManager.OnAudioFocusChangeListener { }
+
+    private val speechMediaAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
 
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -58,12 +78,7 @@ class OfflineTtsManager(context: Context) {
     private fun initializeTts() {
         tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
+                tts?.setAudioAttributes(speechMediaAttributes)
                 configureListener()
                 loadAvailableVoices()
                 _isReady.value = true
@@ -184,13 +199,28 @@ class OfflineTtsManager(context: Context) {
         playbackJob = scope.launch {
             ttsOperationMutex.withLock {
                 _previewingVoiceName.value = voiceName
+                requestMediaAudioFocus(transient = true)
                 try {
-                    val ok = speakChunkSuspend(sampleText, voiceName, rate, pitch)
-                    if (!ok) {
-                        onError("Bu ses cihazda önizlenemiyor")
+                    val preferredBt = findPreferredBluetoothOutputDevice()
+                    // Play preview through our own AudioTrack (USAGE_MEDIA + optional BT preferredDevice + pre-roll)
+                    // so Bluetooth headphones always receive the preview audio cleanly instead of falling back to speaker.
+                    val playedViaTrack = speakViaSynthesizedAudioTrack(
+                        chunk = sampleText,
+                        voiceName = voiceName,
+                        rate = rate,
+                        pitch = pitch,
+                        preferredDevice = preferredBt,
+                        includeBtWakeupPreRoll = true
+                    )
+                    if (!playedViaTrack && currentCoroutineContext().isActive) {
+                        val ok = speakChunkDirectSuspend(sampleText, voiceName, rate, pitch)
+                        if (!ok && currentCoroutineContext().isActive) {
+                            onError("Bu ses cihazda önizlenemiyor")
+                        }
                     }
                 } finally {
                     _previewingVoiceName.value = null
+                    abandonMediaAudioFocus()
                 }
             }
         }
@@ -221,7 +251,8 @@ class OfflineTtsManager(context: Context) {
             onError("Yerel ses motoru hazır değil")
             return
         }
-        val chunks = splitIntoTtsChunks(text)
+        val preferredBt = findPreferredBluetoothOutputDevice()
+        val chunks = splitIntoTtsChunks(text, maxChars = if (preferredBt != null) 360 else 3000)
         if (chunks.isEmpty()) return
 
         cancelActiveJobWithoutEngineStop()
@@ -229,18 +260,32 @@ class OfflineTtsManager(context: Context) {
             ttsOperationMutex.withLock {
                 _isPlaying.value = true
                 _activeSpeakerLabel.value = null
+                requestMediaAudioFocus(transient = false)
                 try {
-                    for (chunk in chunks) {
-                        if (!_isPlaying.value) break
-                        val ok = speakChunkSuspend(chunk, voiceName, rate, pitch)
-                        if (!ok) {
+                    chunks.forEachIndexed { index, chunk ->
+                        if (!_isPlaying.value || !currentCoroutineContext().isActive) return@forEachIndexed
+                        val btDevice = findPreferredBluetoothOutputDevice()
+                        val ok = if (btDevice != null) {
+                            speakViaSynthesizedAudioTrack(
+                                chunk = chunk,
+                                voiceName = voiceName,
+                                rate = rate,
+                                pitch = pitch,
+                                preferredDevice = btDevice,
+                                includeBtWakeupPreRoll = (index == 0)
+                            ) || speakChunkDirectSuspend(chunk, voiceName, rate, pitch)
+                        } else {
+                            speakChunkDirectSuspend(chunk, voiceName, rate, pitch)
+                        }
+                        if (!ok && _isPlaying.value && currentCoroutineContext().isActive) {
                             onError("Seslendirme başlatılamadı")
-                            break
+                            return@forEachIndexed
                         }
                     }
                 } finally {
                     _isPlaying.value = false
                     _activeSpeakerLabel.value = null
+                    abandonMediaAudioFocus()
                 }
             }
         }
@@ -264,16 +309,35 @@ class OfflineTtsManager(context: Context) {
         playbackJob = scope.launch {
             ttsOperationMutex.withLock {
                 _isPlaying.value = true
+                requestMediaAudioFocus(transient = false)
+                var isFirstChunk = true
                 try {
                     for (turn in turns) {
-                        if (!_isPlaying.value) break
+                        if (!_isPlaying.value || !currentCoroutineContext().isActive) break
                         _activeSpeakerLabel.value = if (turn.isHost) "Sunucu" else "Konuk"
                         val voiceName = if (turn.isHost) hostVoiceName else guestVoiceName
-                        val chunks = splitIntoTtsChunks(turn.text)
+                        val preferredBt = findPreferredBluetoothOutputDevice()
+                        val chunks = splitIntoTtsChunks(
+                            turn.text,
+                            maxChars = if (preferredBt != null) 360 else 3000
+                        )
                         for (chunk in chunks) {
-                            if (!_isPlaying.value) break
-                            val ok = speakChunkSuspend(chunk, voiceName, rate, pitch)
-                            if (!ok) {
+                            if (!_isPlaying.value || !currentCoroutineContext().isActive) break
+                            val btDevice = findPreferredBluetoothOutputDevice()
+                            val ok = if (btDevice != null) {
+                                speakViaSynthesizedAudioTrack(
+                                    chunk = chunk,
+                                    voiceName = voiceName,
+                                    rate = rate,
+                                    pitch = pitch,
+                                    preferredDevice = btDevice,
+                                    includeBtWakeupPreRoll = isFirstChunk
+                                ) || speakChunkDirectSuspend(chunk, voiceName, rate, pitch)
+                            } else {
+                                speakChunkDirectSuspend(chunk, voiceName, rate, pitch)
+                            }
+                            isFirstChunk = false
+                            if (!ok && _isPlaying.value && currentCoroutineContext().isActive) {
                                 onError("Podcast seslendirmesi başlatılamadı")
                                 break
                             }
@@ -282,6 +346,7 @@ class OfflineTtsManager(context: Context) {
                 } finally {
                     _isPlaying.value = false
                     _activeSpeakerLabel.value = null
+                    abandonMediaAudioFocus()
                 }
             }
         }
@@ -293,6 +358,12 @@ class OfflineTtsManager(context: Context) {
         _isPlaying.value = false
         _previewingVoiceName.value = null
         _activeSpeakerLabel.value = null
+        activeAudioTrack?.let { track ->
+            try {
+                track.pause()
+                track.flush()
+            } catch (_: Exception) {}
+        }
         utteranceWaiters.values.forEach { it.complete(false) }
         utteranceWaiters.clear()
     }
@@ -300,6 +371,7 @@ class OfflineTtsManager(context: Context) {
     fun stopPlayback() {
         cancelActiveJobWithoutEngineStop()
         tts?.stop()
+        abandonMediaAudioFocus()
     }
 
     suspend fun synthesizeSegmentsToWav(
@@ -342,7 +414,176 @@ class OfflineTtsManager(context: Context) {
         }
     }
 
-    private suspend fun speakChunkSuspend(
+    private suspend fun speakViaSynthesizedAudioTrack(
+        chunk: String,
+        voiceName: String?,
+        rate: Float,
+        pitch: Float,
+        preferredDevice: AudioDeviceInfo?,
+        includeBtWakeupPreRoll: Boolean
+    ): Boolean {
+        val tempDir = File(appContext.cacheDir, "tts_preview_tmp").apply { mkdirs() }
+        val tempFile = File(tempDir, "preview_${UUID.randomUUID()}.wav")
+        return try {
+            val synthesized = withContext(Dispatchers.IO) {
+                synthesizeChunkToFile(chunk, voiceName, rate, pitch, tempFile)
+            }
+            if (!synthesized || !tempFile.exists() || tempFile.length() <= 44L) {
+                return false
+            }
+            if (!currentCoroutineContext().isActive) {
+                return false
+            }
+            playWavViaAudioTrack(
+                wavFile = tempFile,
+                preferredDevice = preferredDevice,
+                preRollMs = if (includeBtWakeupPreRoll && preferredDevice != null) 250 else 60
+            )
+        } catch (_: Exception) {
+            false
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    private suspend fun playWavViaAudioTrack(
+        wavFile: File,
+        preferredDevice: AudioDeviceInfo?,
+        preRollMs: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        val wav = OfflineAudioExporter.readWavFile(wavFile)
+        if (!OfflineAudioExporter.hasAudibleSamples(wav.pcmSamples)) {
+            return@withContext false
+        }
+
+        val channelConfig = if (wav.numChannels == 2) {
+            AudioFormat.CHANNEL_OUT_STEREO
+        } else {
+            AudioFormat.CHANNEL_OUT_MONO
+        }
+        val frameSize = wav.numChannels * 2
+        val rawMinBytes = AudioTrack.getMinBufferSize(
+            wav.sampleRate,
+            channelConfig,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(wav.sampleRate * frameSize / 4)
+        val bufferSizeInBytes = ((rawMinBytes + frameSize - 1) / frameSize) * frameSize
+
+        val audioFormat = AudioFormat.Builder()
+            .setSampleRate(wav.sampleRate)
+            .setChannelMask(channelConfig)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .build()
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(speechMediaAttributes)
+            .setAudioFormat(audioFormat)
+            .setBufferSizeInBytes(bufferSizeInBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        if (preferredDevice != null) {
+            track.setPreferredDevice(preferredDevice)
+        }
+
+        activeAudioTrack = track
+        try {
+            val preRollSamplesCount = ((wav.sampleRate * preRollMs) / 1000) * wav.numChannels
+            val tailSilenceSamplesCount = ((wav.sampleRate * 100) / 1000) * wav.numChannels
+            val allSamples = ShortArray(preRollSamplesCount + wav.pcmSamples.size + tailSilenceSamplesCount)
+            System.arraycopy(wav.pcmSamples, 0, allSamples, preRollSamplesCount, wav.pcmSamples.size)
+
+            track.play()
+
+            var offset = 0
+            val writeBlock = 2048
+            while (offset < allSamples.size && isActive) {
+                val count = minOf(writeBlock, allSamples.size - offset)
+                val written = track.write(allSamples, offset, count, AudioTrack.WRITE_BLOCKING)
+                if (written <= 0) break
+                offset += written
+            }
+
+            if (isActive && offset >= allSamples.size) {
+                val totalFrames = allSamples.size / wav.numChannels
+                val expectedDurationMs = (totalFrames * 1000L) / wav.sampleRate.coerceAtLeast(8000)
+                val deadlineMs = System.currentTimeMillis() + expectedDurationMs + 1500L
+                while (isActive &&
+                    track.playState == AudioTrack.PLAYSTATE_PLAYING &&
+                    track.playbackHeadPosition < totalFrames &&
+                    System.currentTimeMillis() < deadlineMs
+                ) {
+                    delay(25L)
+                }
+            }
+            isActive
+        } finally {
+            activeAudioTrack = null
+            try {
+                track.pause()
+                track.flush()
+                track.stop()
+            } catch (_: Exception) {}
+            try {
+                track.release()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun findPreferredBluetoothOutputDevice(): AudioDeviceInfo? {
+        val manager = audioManager ?: return null
+        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                outputs.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                }
+            } else {
+                null
+            }
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_HEARING_AID }
+            } else {
+                null
+            }
+    }
+
+    private fun requestMediaAudioFocus(transient: Boolean) {
+        val manager = audioManager ?: return
+        val gainType = if (transient) {
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        } else {
+            AudioManager.AUDIOFOCUS_GAIN
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = AudioFocusRequest.Builder(gainType)
+                .setAudioAttributes(speechMediaAttributes)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener(legacyAudioFocusListener)
+                .build()
+            activeFocusRequest = request
+            manager.requestAudioFocus(request)
+        } else {
+            @Suppress("DEPRECATION")
+            manager.requestAudioFocus(legacyAudioFocusListener, AudioManager.STREAM_MUSIC, gainType)
+        }
+    }
+
+    private fun abandonMediaAudioFocus() {
+        val manager = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            activeFocusRequest?.let { req ->
+                manager.abandonAudioFocusRequest(req)
+                activeFocusRequest = null
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            manager.abandonAudioFocus(legacyAudioFocusListener)
+        }
+    }
+
+    private suspend fun speakChunkDirectSuspend(
         chunk: String,
         voiceName: String?,
         rate: Float,
@@ -356,7 +597,7 @@ class OfflineTtsManager(context: Context) {
         applyVoiceAndProsody(engine, voiceName, rate, pitch)
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
-            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC)
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
         val result = engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
         if (result != TextToSpeech.SUCCESS) {
