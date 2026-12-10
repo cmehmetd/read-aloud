@@ -1,0 +1,294 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.model.ReadAloudUiState
+import com.example.ui.components.DropdownBoxButton
+import com.example.ui.components.PlayStopCornerButton
+import com.example.ui.components.SaveAudioButton
+import com.example.ui.components.VoicePickerDialog
+
+@Composable
+fun PodcastScreen(
+    uiState: ReadAloudUiState,
+    onTopicChange: (String) -> Unit,
+    onScriptChange: (String) -> Unit,
+    onSelectHostVoice: (String?) -> Unit,
+    onSelectGuestVoice: (String?) -> Unit,
+    onCopyPromptClick: () -> Unit,
+    onPlayStopClick: () -> Unit,
+    onSaveClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showHostDialog by remember { mutableStateOf(false) }
+    var showGuestDialog by remember { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
+
+    val hostLabel = uiState.availableVoices
+        .firstOrNull { it.name == uiState.settings.hostVoiceName }
+        ?.displayName
+        ?: stringResource(R.string.host)
+
+    val guestLabel = uiState.availableVoices
+        .firstOrNull { it.name == uiState.settings.guestVoiceName }
+        ?.displayName
+        ?: stringResource(R.string.guest)
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 16.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.podcast_mode),
+                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 22.sp
+                )
+            )
+            SaveAudioButton(
+                isExporting = uiState.isExporting,
+                onClick = onSaveClick
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            BasicTextField(
+                value = uiState.podcastTopic,
+                onValueChange = onTopicChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 17.sp
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("podcast_topic_input"),
+                decorationBox = { innerTextField ->
+                    if (uiState.podcastTopic.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.enter_topic_hint),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp
+                            )
+                        )
+                    }
+                    innerTextField()
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(0.46f),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DropdownBoxButton(
+                    label = hostLabel,
+                    onClick = { showHostDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("podcast_host_voice_button")
+                )
+                DropdownBoxButton(
+                    label = guestLabel,
+                    onClick = { showGuestDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("podcast_guest_voice_button")
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(0.54f)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(onClick = onCopyPromptClick)
+                    .testTag("podcast_get_prompt_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.get_prompt),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(bottom = 20.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            val scrollState = rememberScrollState()
+            BasicTextField(
+                value = uiState.podcastScript,
+                onValueChange = onScriptChange,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 16.sp
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 52.dp)
+                    .verticalScroll(scrollState)
+                    .testTag("podcast_script_input"),
+                decorationBox = { innerTextField ->
+                    if (uiState.podcastScript.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.paste_response_hint),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp
+                            )
+                        )
+                    }
+                    innerTextField()
+                }
+            )
+
+            uiState.activeSpeakerLabel?.let { speaker ->
+                Text(
+                    text = speaker,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(14.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        val pasted = clipboardManager.getText()?.text
+                        if (!pasted.isNullOrBlank()) {
+                            onScriptChange(pasted)
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("podcast_paste_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentPaste,
+                        contentDescription = stringResource(R.string.cd_paste_clipboard),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                PlayStopCornerButton(
+                    isPlaying = uiState.isPlaying,
+                    onClick = onPlayStopClick,
+                    testTag = "play_podcast_button"
+                )
+            }
+        }
+    }
+
+    if (showHostDialog) {
+        VoicePickerDialog(
+            title = stringResource(R.string.label_select_host_voice),
+            voices = uiState.availableVoices,
+            selectedVoiceName = uiState.settings.hostVoiceName,
+            onSelect = {
+                onSelectHostVoice(it)
+                showHostDialog = false
+            },
+            onDismiss = { showHostDialog = false }
+        )
+    }
+
+    if (showGuestDialog) {
+        VoicePickerDialog(
+            title = stringResource(R.string.label_select_guest_voice),
+            voices = uiState.availableVoices,
+            selectedVoiceName = uiState.settings.guestVoiceName,
+            onSelect = {
+                onSelectGuestVoice(it)
+                showGuestDialog = false
+            },
+            onDismiss = { showGuestDialog = false }
+        )
+    }
+}

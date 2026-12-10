@@ -1,0 +1,60 @@
+package com.example.model
+
+enum class AppTab {
+    VOICE,
+    DOCUMENT,
+    SETTINGS
+}
+
+enum class ThemeMode(val label: String) {
+    DARK("Koyu"),
+    LIGHT("Açık"),
+    SYSTEM("Sistem")
+}
+
+enum class AudioFormat(val label: String, val extension: String, val mimeType: String) {
+    WAV("WAV", "wav", "audio/wav"),
+    M4A("M4A", "m4a", "audio/mp4")
+}
+
+data class LocalVoiceOption(
+    val name: String,
+    val displayName: String,
+    val languageTag: String,
+    val localeLabel: String,
+    val isOffline: Boolean
+)
+
+data class AppSettings(
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val saveTreeUri: String? = null,
+    val saveFolderDisplayName: String = "İndirilenler / ReadAloud",
+    val isPodcastModeEnabled: Boolean = false,
+    val audioFormat: AudioFormat = AudioFormat.M4A,
+    val speechRate: Float = 1.0f,
+    val speechPitch: Float = 1.0f,
+    val selectedVoiceName: String? = null,
+    val hostVoiceName: String? = null,
+    val guestVoiceName: String? = null
+)
+
+data class PodcastTurn(
+    val isHost: Boolean,
+    val text: String
+)
+
+data class ReadAloudUiState(
+    val activeTab: AppTab = AppTab.VOICE,
+    val settings: AppSettings = AppSettings(),
+    val availableVoices: List<LocalVoiceOption> = emptyList(),
+    val isTtsReady: Boolean = false,
+    val inputText: String = "",
+    val selectedFileName: String? = null,
+    val extractedFileText: String = "",
+    val isParsingFile: Boolean = false,
+    val podcastTopic: String = "",
+    val podcastScript: String = "",
+    val isPlaying: Boolean = false,
+    val isExporting: Boolean = false,
+    val activeSpeakerLabel: String? = null
+)

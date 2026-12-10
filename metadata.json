@@ -1,0 +1,6 @@
+{
+  "name": "Read Aloud",
+  "description": "Çevrimdışı yerel metin, PDF/TXT belge ve çift sesli podcast seslendirme uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
