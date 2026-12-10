@@ -44,6 +44,9 @@ class OfflineTtsManager(context: Context) {
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    private val _previewingVoiceName = MutableStateFlow<String?>(null)
+    val previewingVoiceName: StateFlow<String?> = _previewingVoiceName.asStateFlow()
+
     private val _activeSpeakerLabel = MutableStateFlow<String?>(null)
     val activeSpeakerLabel: StateFlow<String?> = _activeSpeakerLabel.asStateFlow()
 
@@ -102,37 +105,83 @@ class OfflineTtsManager(context: Context) {
             emptyList()
         }
 
-        // Prioritize offline local voices first, keeping Turkish and English near the top
-        val sortedVoices = rawVoices
-            .sortedWith(
-                compareBy<Voice>(
-                    { it.isNetworkConnectionRequired },
-                    {
-                        when (it.locale.language) {
-                            "tr" -> 0
-                            "en" -> 1
-                            else -> 2
-                        }
-                    },
-                    { it.locale.displayLanguage },
-                    { it.name }
-                )
+        val trLocale = Locale.forLanguageTag("tr")
+        val sortedVoices = rawVoices.sortedWith(
+            compareBy<Voice>(
+                { it.isNetworkConnectionRequired },
+                {
+                    when (it.locale.language) {
+                        "tr" -> 0
+                        "en" -> 1
+                        else -> 2
+                    }
+                },
+                { it.locale.getDisplayLanguage(trLocale) },
+                { it.name }
             )
+        )
 
         voiceMap = sortedVoices.associateBy { it.name }
-        _voices.value = sortedVoices.mapIndexed { index, voice ->
-            val langDisplay = voice.locale.getDisplayLanguage(Locale.forLanguageTag("tr"))
-                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.forLanguageTag("tr")) else it.toString() }
+        _voices.value = sortedVoices.map { voice ->
+            val langDisplay = voice.locale.getDisplayLanguage(trLocale)
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(trLocale) else it.toString() }
+                .ifBlank { voice.locale.language.uppercase() }
             val country = voice.locale.country.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-            val shortTag = voice.name.substringAfterLast("-").take(10)
             val offlineTag = if (!voice.isNetworkConnectionRequired) "Yerel" else "Ağ"
+
             LocalVoiceOption(
                 name = voice.name,
-                displayName = "$langDisplay$country • ${shortTag.ifBlank { "Ses ${index + 1}" }}",
                 languageTag = voice.locale.toLanguageTag(),
-                localeLabel = "$langDisplay$country ($offlineTag)",
+                languageCode = voice.locale.language.lowercase().ifBlank { "other" },
+                languageDisplayName = langDisplay,
+                localeLabel = "$langDisplay$country • $offlineTag",
                 isOffline = !voice.isNetworkConnectionRequired
             )
+        }
+    }
+
+    fun previewVoice(
+        voiceName: String,
+        rate: Float,
+        pitch: Float,
+        onError: (String) -> Unit
+    ) {
+        if (!_isReady.value || tts == null) {
+            onError("Yerel ses motoru hazır değil")
+            return
+        }
+        if (_previewingVoiceName.value == voiceName) {
+            stopPlayback()
+            return
+        }
+
+        val voice = voiceMap[voiceName]
+        val sampleText = buildPreviewSentence(voice?.locale)
+
+        stopPlayback()
+        playbackJob = scope.launch {
+            ttsOperationMutex.withLock {
+                _previewingVoiceName.value = voiceName
+                try {
+                    speakChunkSuspend(sampleText, voiceName, rate, pitch)
+                } finally {
+                    _previewingVoiceName.value = null
+                }
+            }
+        }
+    }
+
+    private fun buildPreviewSentence(locale: Locale?): String {
+        return when (locale?.language?.lowercase()) {
+            "tr" -> "Merhaba, şu anda bu sesin önizlemesini dinliyorsunuz."
+            "en" -> "Hello, you are listening to a preview of this voice."
+            "de" -> "Hallo, Sie hören eine Vorschau dieser Stimme."
+            "fr" -> "Bonjour, vous écoutez un aperçu de cette voix."
+            "es" -> "Hola, estás escuchando una vista previa de esta voz."
+            "it" -> "Ciao, stai ascoltando un'anteprima di questa voce."
+            "ru" -> "Привет, вы слушаете предпросмотр этого голоса."
+            "ar" -> "مرحباً، أنت تستمع الآن إلى معاينة هذا الصوت."
+            else -> "Read Aloud: ${locale?.displayLanguage ?: "Ses önizlemesi"}."
         }
     }
 
@@ -211,6 +260,7 @@ class OfflineTtsManager(context: Context) {
         playbackJob?.cancel()
         playbackJob = null
         _isPlaying.value = false
+        _previewingVoiceName.value = null
         _activeSpeakerLabel.value = null
         tts?.stop()
         utteranceWaiters.values.forEach { it.complete(false) }
@@ -221,25 +271,33 @@ class OfflineTtsManager(context: Context) {
         segments: List<Pair<String?, String>>,
         rate: Float,
         pitch: Float,
-        tempDir: File
+        tempDir: File,
+        onProgress: (completedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> }
     ): List<File> = withContext(Dispatchers.IO) {
         if (!_isReady.value || tts == null) {
             throw IllegalStateException("Yerel ses motoru hazır değil")
         }
 
+        val chunkPairs = segments.flatMap { (voiceName, rawText) ->
+            splitIntoTtsChunks(rawText).map { chunk -> voiceName to chunk }
+        }
+        if (chunkPairs.isEmpty()) {
+            throw IllegalStateException("Sentezlenecek metin bulunamadı")
+        }
+
         ttsOperationMutex.withLock {
             val generatedFiles = mutableListOf<File>()
             try {
-                for ((voiceName, rawText) in segments) {
-                    val chunks = splitIntoTtsChunks(rawText)
-                    for (chunk in chunks) {
-                        val outFile = File(tempDir, "tts_seg_${UUID.randomUUID()}.wav")
-                        val ok = synthesizeChunkToFile(chunk, voiceName, rate, pitch, outFile)
-                        if (!ok || !outFile.exists() || outFile.length() <= 44L) {
-                            throw IllegalStateException("TTS ses sentezi başarısız oldu")
-                        }
-                        generatedFiles.add(outFile)
+                val total = chunkPairs.size
+                onProgress(0, total)
+                chunkPairs.forEachIndexed { index, (voiceName, chunk) ->
+                    val outFile = File(tempDir, "tts_seg_${UUID.randomUUID()}.wav")
+                    val ok = synthesizeChunkToFile(chunk, voiceName, rate, pitch, outFile)
+                    if (!ok || !outFile.exists() || outFile.length() <= 44L) {
+                        throw IllegalStateException("TTS ses sentezi başarısız oldu")
                     }
+                    generatedFiles.add(outFile)
+                    onProgress(index + 1, total)
                 }
                 generatedFiles
             } catch (t: Throwable) {

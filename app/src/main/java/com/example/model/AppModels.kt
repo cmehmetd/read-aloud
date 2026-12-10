@@ -19,8 +19,9 @@ enum class AudioFormat(val label: String, val extension: String, val mimeType: S
 
 data class LocalVoiceOption(
     val name: String,
-    val displayName: String,
     val languageTag: String,
+    val languageCode: String,
+    val languageDisplayName: String,
     val localeLabel: String,
     val isOffline: Boolean
 )
@@ -43,6 +44,12 @@ data class PodcastTurn(
     val text: String
 )
 
+data class ExportProgressState(
+    val isExporting: Boolean = false,
+    val statusText: String = "",
+    val progress: Float = 0f
+)
+
 data class ReadAloudUiState(
     val activeTab: AppTab = AppTab.VOICE,
     val settings: AppSettings = AppSettings(),
@@ -55,6 +62,7 @@ data class ReadAloudUiState(
     val podcastTopic: String = "",
     val podcastScript: String = "",
     val isPlaying: Boolean = false,
-    val isExporting: Boolean = false,
+    val previewingVoiceName: String? = null,
+    val exportProgress: ExportProgressState = ExportProgressState(),
     val activeSpeakerLabel: String? = null
 )

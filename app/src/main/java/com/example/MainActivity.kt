@@ -1,5 +1,8 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -11,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -26,11 +30,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.AppTab
 import com.example.model.ThemeMode
 import com.example.ui.ReadAloudViewModel
+import com.example.ui.components.ExportProgressBanner
 import com.example.ui.components.ReadAloudBottomBar
 import com.example.ui.screens.DocumentScreen
 import com.example.ui.screens.PodcastScreen
@@ -57,6 +63,7 @@ fun ReadAloudApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     val useDarkTheme = when (uiState.settings.themeMode) {
         ThemeMode.DARK -> true
@@ -64,7 +71,7 @@ fun ReadAloudApp(
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
 
-    val activity = LocalContext.current as? ComponentActivity
+    val activity = context as? ComponentActivity
     LaunchedEffect(useDarkTheme) {
         activity?.enableEdgeToEdge(
             statusBarStyle = if (useDarkTheme) {
@@ -102,13 +109,31 @@ fun ReadAloudApp(
         }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.exportCurrentAudio()
+    }
+
+    val triggerSaveWithNotificationCheck = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.exportCurrentAudio()
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.messages.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
     }
 
-    // BackHandler returns from Document/Settings tabs to primary Voice/Podcast tab
     BackHandler(enabled = uiState.activeTab != AppTab.VOICE) {
         viewModel.selectTab(AppTab.VOICE)
     }
@@ -143,17 +168,21 @@ fun ReadAloudApp(
                                 onScriptChange = viewModel::updatePodcastScript,
                                 onSelectHostVoice = viewModel::setHostVoice,
                                 onSelectGuestVoice = viewModel::setGuestVoice,
+                                onPreviewVoice = viewModel::previewVoice,
+                                onStopPreview = viewModel::stopVoicePreview,
                                 onCopyPromptClick = viewModel::copyPodcastPromptToClipboard,
                                 onPlayStopClick = viewModel::togglePlayPodcastTab,
-                                onSaveClick = viewModel::exportCurrentAudio
+                                onSaveClick = triggerSaveWithNotificationCheck
                             )
                         } else {
                             VoiceTextScreen(
                                 uiState = uiState,
                                 onTextChange = viewModel::updateInputText,
                                 onSelectVoice = viewModel::setSelectedVoice,
+                                onPreviewVoice = viewModel::previewVoice,
+                                onStopPreview = viewModel::stopVoicePreview,
                                 onPlayStopClick = viewModel::togglePlayTextTab,
-                                onSaveClick = viewModel::exportCurrentAudio,
+                                onSaveClick = triggerSaveWithNotificationCheck,
                                 onRateChange = viewModel::setSpeechRate,
                                 onPitchChange = viewModel::setSpeechPitch
                             )
@@ -170,21 +199,27 @@ fun ReadAloudApp(
                             },
                             onClearFileClick = viewModel::clearSelectedFile,
                             onSelectVoice = viewModel::setSelectedVoice,
+                            onPreviewVoice = viewModel::previewVoice,
+                            onStopPreview = viewModel::stopVoicePreview,
                             onPlayStopClick = viewModel::togglePlayDocumentTab,
-                            onSaveClick = viewModel::exportCurrentAudio,
+                            onSaveClick = triggerSaveWithNotificationCheck,
                             onRateChange = viewModel::setSpeechRate,
                             onPitchChange = viewModel::setSpeechPitch
                         )
                     }
 
                     AppTab.SETTINGS -> {
-                        SettingsScreen(
-                            settings = uiState.settings,
-                            onSelectThemeMode = viewModel::setThemeMode,
-                            onPickSaveLocation = { folderPickerLauncher.launch(null) },
-                            onTogglePodcastMode = viewModel::setPodcastMode,
-                            onSelectAudioFormat = viewModel::setAudioFormat
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            ExportProgressBanner(exportProgress = uiState.exportProgress)
+                            SettingsScreen(
+                                settings = uiState.settings,
+                                onSelectThemeMode = viewModel::setThemeMode,
+                                onPickSaveLocation = { folderPickerLauncher.launch(null) },
+                                onTogglePodcastMode = viewModel::setPodcastMode,
+                                onSelectAudioFormat = viewModel::setAudioFormat,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }

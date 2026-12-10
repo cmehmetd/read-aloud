@@ -7,16 +7,26 @@ object PodcastScriptParser {
     fun buildPodcastPrompt(topic: String): String {
         val cleanTopic = topic.trim()
         return """
-Aşağıdaki konu hakkında iki kişilik doğal, akıcı ve bilgilendirici bir podcast diyaloğu yaz.
+Sen deneyimli bir podcast yapımcısı ve senaryo yazarısın. Aşağıdaki konu hakkında, sesli okuma (Text-to-Speech) motoru tarafından doğal bir şekilde seslendirilecek iki kişilik sürükleyici bir podcast diyaloğu yaz.
 
 Konu: "$cleanTopic"
 
-Kurallar:
-1. Yalnızca "Sunucu:" ve "Konuk:" konuşmacı etiketlerini kullan.
-2. Her konuşma satırı mutlaka "Sunucu: ..." veya "Konuk: ..." şeklinde başlasın.
-3. Kalın yazı (**), madde işareti, başlık, sahne yönergesi ([güler], *müzik* vb.) veya giriş/kapanış açıklaması ekleme.
-4. Konuşmalar sesli okunmaya uygun, akıcı ve doğal Türkçe cümlelerden oluşsun.
-5. Yaklaşık 8-12 karşılıklı konuşma turu olsun.
+Roller:
+- Sunucu: Meraklı, dinleyicinin aklındaki soruları soran, konuyu akıcı biçimde yönlendiren ve kısa özetler yapan moderatör.
+- Konuk: Konuyu derinlemesine bilen; karmaşık kavramları günlük hayattan somut örnekler, benzetmeler ve net açıklamalarla anlatan uzman.
+
+İçerik ve Akış:
+1. Sunucu konuyu dikkat çekici bir giriş cümlesiyle açsın ve konuğu kısa bir selamla karşılasın.
+2. Diyalog, yüzeysel kalmadan konunun temel mantığını, az bilinen yönlerini, yaygın yanlış anlaşılmaları ve günlük hayattaki etkilerini ele alan 10 ile 14 konuşma turundan oluşsun.
+3. Konuşmacılar birbirlerinin söylediklerine doğal tepkiler versin ("Çok yerinde bir tespit", "Peki burada şöyle bir soru akla geliyor" gibi) ve sohbet havasını korusun.
+4. Son turda konuk akılda kalıcı ana fikri özetlesin, sunucu kısa ve sıcak bir kapanış yapsın.
+
+Kesin Biçimlendirme Kuralları (Seslendirme Uyumluluğu İçin Çok Önemli):
+- Her konuşma satırı YALNIZCA "Sunucu: " veya "Konuk: " etiketiyle başlasın.
+- Kalın yazı (**), italik (*), başlık (#), madde işareti (-), numaralı liste, emoji veya parantez içi sahne yönergesi ([güler], (duraklar), *müzik*) KESİNLİKLE kullanma.
+- Giriş açıklaması, başlık veya kapanış notu yazma; doğrudan ilk "Sunucu:" satırıyla başla.
+- Kısaltmaları ve sembolleri sesli okunuşuyla yaz (örneğin "%25" yerine "yüzde yirmi beş", "vb." yerine "ve benzeri", "2026'da" yerine okunaklı biçimde).
+- Cümleleri nefes almayı kolaylaştıracak şekilde nokta ve virgüllerle doğal ritimde kur.
         """.trimIndent()
     }
 
@@ -68,7 +78,6 @@ Kurallar:
 
                 else -> {
                     if (!foundExplicitPrefix) {
-                        // No explicit speaker tags yet; if user pasted plain paragraphs, alternate speakers
                         turns.add(PodcastTurn(currentIsHost, cleanLine))
                         currentIsHost = !currentIsHost
                     } else {

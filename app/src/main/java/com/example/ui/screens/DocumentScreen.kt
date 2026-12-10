@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.ReadAloudUiState
+import com.example.ui.components.ExportProgressBanner
 import com.example.ui.components.PlayStopCornerButton
 import com.example.ui.components.ProsodySlidersSection
 import com.example.ui.components.VoiceTopBar
@@ -45,6 +46,8 @@ fun DocumentScreen(
     onPickFileClick: () -> Unit,
     onClearFileClick: () -> Unit,
     onSelectVoice: (String?) -> Unit,
+    onPreviewVoice: (String) -> Unit,
+    onStopPreview: () -> Unit,
     onPlayStopClick: () -> Unit,
     onSaveClick: () -> Unit,
     onRateChange: (Float) -> Unit,
@@ -59,10 +62,15 @@ fun DocumentScreen(
         VoiceTopBar(
             selectedVoiceName = uiState.settings.selectedVoiceName,
             availableVoices = uiState.availableVoices,
-            isExporting = uiState.isExporting,
+            previewingVoiceName = uiState.previewingVoiceName,
+            isExporting = uiState.exportProgress.isExporting,
             onSelectVoice = onSelectVoice,
+            onPreviewVoice = onPreviewVoice,
+            onStopPreview = onStopPreview,
             onSaveClick = onSaveClick
         )
+
+        ExportProgressBanner(exportProgress = uiState.exportProgress)
 
         Box(
             modifier = Modifier

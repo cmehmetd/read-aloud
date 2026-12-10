@@ -40,12 +40,14 @@ object OfflineAudioExporter {
         format: AudioFormat,
         saveTreeUriString: String?,
         filePrefix: String,
-        insertPauseBetweenSegments: Boolean
+        insertPauseBetweenSegments: Boolean,
+        onStageProgress: (stageLabel: String, fraction: Float) -> Unit = { _, _ -> }
     ): String = withContext(Dispatchers.IO) {
         if (segmentFiles.isEmpty()) {
             throw IllegalStateException("Dışa aktarılacak ses bulunamadı")
         }
 
+        onStageProgress("Ses parçaları birleştiriliyor...", 0.72f)
         val parsedSegments = segmentFiles.map { readWavFile(it) }
         val targetSampleRate = parsedSegments.first().sampleRate
         val targetChannels = parsedSegments.first().numChannels
@@ -62,21 +64,28 @@ object OfflineAudioExporter {
 
         try {
             when (format) {
-                AudioFormat.WAV -> writeWavFile(
-                    file = tempOutputFile,
-                    samples = combinedPcm,
-                    sampleRate = targetSampleRate,
-                    numChannels = targetChannels
-                )
+                AudioFormat.WAV -> {
+                    onStageProgress("WAV dosyası hazırlanıyor...", 0.85f)
+                    writeWavFile(
+                        file = tempOutputFile,
+                        samples = combinedPcm,
+                        sampleRate = targetSampleRate,
+                        numChannels = targetChannels
+                    )
+                }
 
-                AudioFormat.M4A -> encodePcmToM4a(
-                    outputFile = tempOutputFile,
-                    samples = combinedPcm,
-                    sampleRate = targetSampleRate,
-                    numChannels = targetChannels
-                )
+                AudioFormat.M4A -> {
+                    onStageProgress("M4A formatına dönüştürülüyor...", 0.82f)
+                    encodePcmToM4a(
+                        outputFile = tempOutputFile,
+                        samples = combinedPcm,
+                        sampleRate = targetSampleRate,
+                        numChannels = targetChannels
+                    )
+                }
             }
 
+            onStageProgress("Cihaza kaydediliyor...", 0.95f)
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val safePrefix = filePrefix
                 .replace(Regex("[^a-zA-Z0-9_\\-ğüşıöçĞÜŞİÖÇ ]"), "")
@@ -93,6 +102,7 @@ object OfflineAudioExporter {
                 mimeType = format.mimeType,
                 saveTreeUriString = saveTreeUriString
             )
+            onStageProgress("Tamamlandı", 1.0f)
             finalFileName
         } finally {
             tempOutputFile.delete()
@@ -110,7 +120,7 @@ object OfflineAudioExporter {
         if (String(riff) != "RIFF") {
             throw IllegalStateException("RIFF başlığı bulunamadı")
         }
-        buffer.int // chunkSize
+        buffer.int
         val wave = ByteArray(4)
         buffer.get(wave)
         if (String(wave) != "WAVE") {
@@ -126,32 +136,34 @@ object OfflineAudioExporter {
             val chunkIdBytes = ByteArray(4)
             buffer.get(chunkIdBytes)
             val chunkId = String(chunkIdBytes)
-            val chunkSize = buffer.int
-            if (chunkSize < 0 || chunkSize > buffer.remaining()) break
+            val rawChunkSize = buffer.int.toLong() and 0xFFFFFFFFL
+            val remaining = buffer.remaining().toLong()
+            val safeSize = minOf(rawChunkSize, remaining).toInt()
 
             when (chunkId) {
                 "fmt " -> {
+                    if (safeSize < 16) break
                     val startPos = buffer.position()
-                    buffer.short // audioFormat
+                    buffer.short
                     numChannels = buffer.short.toInt() and 0xFFFF
                     sampleRate = buffer.int
-                    buffer.int // byteRate
-                    buffer.short // blockAlign
+                    buffer.int
+                    buffer.short
                     bitsPerSample = buffer.short.toInt() and 0xFFFF
-                    buffer.position(startPos + chunkSize)
+                    buffer.position(startPos + safeSize)
                 }
 
                 "data" -> {
-                    pcmBytes = ByteArray(chunkSize)
+                    pcmBytes = ByteArray(safeSize)
                     buffer.get(pcmBytes)
                 }
 
                 else -> {
-                    buffer.position(buffer.position() + chunkSize)
+                    buffer.position(buffer.position() + safeSize)
                 }
             }
-            if (chunkSize % 2 != 0 && buffer.hasRemaining()) {
-                buffer.get() // pad byte
+            if (safeSize % 2 != 0 && buffer.hasRemaining()) {
+                buffer.get()
             }
         }
 
@@ -261,13 +273,13 @@ object OfflineAudioExporter {
             putInt(36 + dataSize)
             put("WAVE".toByteArray())
             put("fmt ".toByteArray())
-            putInt(16) // Subchunk1Size for PCM
-            putShort(1) // PCM format
+            putInt(16)
+            putShort(1)
             putShort(numChannels.toShort())
             putInt(sampleRate)
             putInt(byteRate)
             putShort(blockAlign.toShort())
-            putShort(16) // bits per sample
+            putShort(16)
             put("data".toByteArray())
             putInt(dataSize)
         }.array()
@@ -287,12 +299,20 @@ object OfflineAudioExporter {
         sampleRate: Int,
         numChannels: Int
     ) {
-        val pcmBytes = ByteArray(samples.size * 2)
-        ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(samples)
+        if (samples.isEmpty()) {
+            throw IllegalStateException("Kodlanacak ses verisi boş")
+        }
+
+        // Resample to 44100 Hz so every hardware/software Android AAC encoder accepts it reliably
+        val aacSampleRate = 44100
+        val aacSamples = resamplePcm(samples, numChannels, sampleRate, aacSampleRate)
+
+        val pcmBytes = ByteArray(aacSamples.size * 2)
+        ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(aacSamples)
 
         val format = MediaFormat.createAudioFormat(
             MediaFormat.MIMETYPE_AUDIO_AAC,
-            sampleRate,
+            aacSampleRate,
             numChannels
         ).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -304,9 +324,10 @@ object OfflineAudioExporter {
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         codec.start()
 
-        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var muxer: MediaMuxer? = null
         var trackIndex = -1
         var muxerStarted = false
+        var wroteSample = false
 
         val bufferInfo = MediaCodec.BufferInfo()
         var inputOffset = 0
@@ -324,7 +345,7 @@ object OfflineAudioExporter {
                         if (inputBuffer != null) {
                             inputBuffer.clear()
                             if (inputOffset >= pcmBytes.size) {
-                                val ptsUs = (totalSamplesFed * 1_000_000L) / sampleRate
+                                val ptsUs = (totalSamplesFed * 1_000_000L) / aacSampleRate
                                 codec.queueInputBuffer(
                                     inputIndex,
                                     0,
@@ -334,12 +355,17 @@ object OfflineAudioExporter {
                                 )
                                 inputDone = true
                             } else {
-                                val chunkLen = minOf(inputBuffer.remaining(), pcmBytes.size - inputOffset)
-                                inputBuffer.put(pcmBytes, inputOffset, chunkLen)
-                                val ptsUs = (totalSamplesFed * 1_000_000L) / sampleRate
-                                codec.queueInputBuffer(inputIndex, 0, chunkLen, ptsUs, 0)
-                                inputOffset += chunkLen
-                                totalSamplesFed += chunkLen / bytesPerFrame
+                                val maxAvail = minOf(inputBuffer.remaining(), pcmBytes.size - inputOffset)
+                                val chunkLen = (maxAvail / bytesPerFrame) * bytesPerFrame
+                                if (chunkLen > 0) {
+                                    inputBuffer.put(pcmBytes, inputOffset, chunkLen)
+                                    val ptsUs = (totalSamplesFed * 1_000_000L) / aacSampleRate
+                                    codec.queueInputBuffer(inputIndex, 0, chunkLen, ptsUs, 0)
+                                    inputOffset += chunkLen
+                                    totalSamplesFed += chunkLen / bytesPerFrame
+                                } else {
+                                    inputOffset = pcmBytes.size
+                                }
                             }
                         }
                     }
@@ -349,8 +375,13 @@ object OfflineAudioExporter {
                 when {
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         if (!muxerStarted) {
-                            trackIndex = muxer.addTrack(codec.outputFormat)
-                            muxer.start()
+                            val newMuxer = MediaMuxer(
+                                outputFile.absolutePath,
+                                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                            )
+                            trackIndex = newMuxer.addTrack(codec.outputFormat)
+                            newMuxer.start()
+                            muxer = newMuxer
                             muxerStarted = true
                         }
                     }
@@ -361,10 +392,11 @@ object OfflineAudioExporter {
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 bufferInfo.size = 0
                             }
-                            if (bufferInfo.size > 0 && muxerStarted) {
+                            if (bufferInfo.size > 0 && muxerStarted && muxer != null) {
                                 encodedData.position(bufferInfo.offset)
                                 encodedData.limit(bufferInfo.offset + bufferInfo.size)
                                 muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                                wroteSample = true
                             }
                         }
                         codec.releaseOutputBuffer(outputIndex, false)
@@ -374,17 +406,23 @@ object OfflineAudioExporter {
                     }
                 }
             }
+
+            if (!muxerStarted || !wroteSample) {
+                throw IllegalStateException("M4A ses parçası yazılamadı")
+            }
         } finally {
             try {
                 codec.stop()
             } catch (_: Exception) {}
             codec.release()
-            if (muxerStarted) {
+            if (muxerStarted && wroteSample) {
                 try {
-                    muxer.stop()
+                    muxer?.stop()
                 } catch (_: Exception) {}
             }
-            muxer.release()
+            try {
+                muxer?.release()
+            } catch (_: Exception) {}
         }
     }
 

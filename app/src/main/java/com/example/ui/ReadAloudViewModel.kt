@@ -9,8 +9,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
-import com.example.audio.OfflineAudioExporter
-import com.example.audio.OfflineTtsManager
+import com.example.audio.AudioExportCoordinator
+import com.example.audio.AudioExportRequest
 import com.example.audio.PodcastScriptParser
 import com.example.data.DocumentParser
 import com.example.data.SettingsRepository
@@ -28,18 +28,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.io.File
 
 class ReadAloudViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val settingsRepository = SettingsRepository(appContext)
-    private val ttsManager = OfflineTtsManager(appContext)
+    private val ttsManager = AudioExportCoordinator.getOrCreateTtsManager(appContext)
 
     private val _uiState = MutableStateFlow(ReadAloudUiState())
     val uiState: StateFlow<ReadAloudUiState> = _uiState.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     init {
@@ -49,17 +48,36 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
                 ttsManager.voices,
                 ttsManager.isReady,
                 ttsManager.isPlaying,
-                ttsManager.activeSpeakerLabel
-            ) { settings, voices, isReady, isPlaying, speakerLabel ->
+                ttsManager.previewingVoiceName,
+                ttsManager.activeSpeakerLabel,
+                AudioExportCoordinator.exportProgress
+            ) { values ->
+                val settings = values[0] as com.example.model.AppSettings
+                @Suppress("UNCHECKED_CAST")
+                val voices = values[1] as List<com.example.model.LocalVoiceOption>
+                val isReady = values[2] as Boolean
+                val isPlaying = values[3] as Boolean
+                val previewingVoice = values[4] as String?
+                val speakerLabel = values[5] as String?
+                val exportProgress = values[6] as com.example.model.ExportProgressState
+
                 _uiState.value.copy(
                     settings = settings,
                     availableVoices = voices,
                     isTtsReady = isReady,
                     isPlaying = isPlaying,
-                    activeSpeakerLabel = speakerLabel
+                    previewingVoiceName = previewingVoice,
+                    activeSpeakerLabel = speakerLabel,
+                    exportProgress = exportProgress
                 )
             }.collect { updated ->
                 _uiState.value = updated
+            }
+        }
+
+        viewModelScope.launch {
+            AudioExportCoordinator.exportMessages.collect { msg ->
+                _messages.tryEmit(msg)
             }
         }
     }
@@ -120,6 +138,22 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 )
             }
+        }
+    }
+
+    fun previewVoice(voiceName: String) {
+        val settings = _uiState.value.settings
+        ttsManager.previewVoice(
+            voiceName = voiceName,
+            rate = settings.speechRate,
+            pitch = settings.speechPitch,
+            onError = { _messages.tryEmit(appContext.getString(R.string.msg_tts_not_ready)) }
+        )
+    }
+
+    fun stopVoicePreview() {
+        if (_uiState.value.previewingVoiceName != null) {
+            ttsManager.stopPlayback()
         }
     }
 
@@ -204,7 +238,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun exportCurrentAudio() {
         val state = _uiState.value
-        if (state.isExporting) return
+        if (state.exportProgress.isExporting) return
 
         val isPodcastScreen = state.activeTab == AppTab.VOICE && state.settings.isPodcastModeEnabled
         val isDocumentScreen = state.activeTab == AppTab.DOCUMENT
@@ -258,41 +292,16 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         ttsManager.stopPlayback()
-        viewModelScope.launch {
-            _uiState.update { it.copy(isExporting = true) }
-            val tempDir = File(appContext.cacheDir, "tts_segments_${System.currentTimeMillis()}").apply {
-                mkdirs()
-            }
-            var segmentFiles: List<File> = emptyList()
-            try {
-                segmentFiles = ttsManager.synthesizeSegmentsToWav(
-                    segments = segments,
-                    rate = state.settings.speechRate,
-                    pitch = state.settings.speechPitch,
-                    tempDir = tempDir
-                )
-                val savedFileName = OfflineAudioExporter.exportSegments(
-                    context = appContext,
-                    segmentFiles = segmentFiles,
-                    format = state.settings.audioFormat,
-                    saveTreeUriString = state.settings.saveTreeUri,
-                    filePrefix = prefix,
-                    insertPauseBetweenSegments = isMultiTurn
-                )
-                _messages.tryEmit(appContext.getString(R.string.msg_saved_successfully, savedFileName))
-            } catch (t: Throwable) {
-                _messages.tryEmit(
-                    appContext.getString(
-                        R.string.msg_save_error,
-                        t.localizedMessage ?: "Bilinmeyen hata"
-                    )
-                )
-            } finally {
-                segmentFiles.forEach { it.delete() }
-                tempDir.deleteRecursively()
-                _uiState.update { it.copy(isExporting = false) }
-            }
-        }
+        val request = AudioExportRequest(
+            segments = segments,
+            format = state.settings.audioFormat,
+            saveTreeUriString = state.settings.saveTreeUri,
+            filePrefix = prefix,
+            insertPauseBetweenSegments = isMultiTurn,
+            speechRate = state.settings.speechRate,
+            speechPitch = state.settings.speechPitch
+        )
+        AudioExportCoordinator.startBackgroundExport(appContext, request)
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -304,7 +313,6 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             appContext.contentResolver.takePersistableUriPermission(treeUri, flags)
         } catch (_: SecurityException) {
-            // Some providers may not support persistable permissions; still store URI
         }
         viewModelScope.launch {
             settingsRepository.setSaveLocation(treeUri)
@@ -343,6 +351,8 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
-        ttsManager.release()
+        if (!_uiState.value.exportProgress.isExporting) {
+            ttsManager.stopPlayback()
+        }
     }
 }

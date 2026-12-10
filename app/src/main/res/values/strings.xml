@@ -22,6 +22,8 @@
     <string name="cd_save_audio">Sesi kaydet</string>
     <string name="cd_play">Oynat</string>
     <string name="cd_stop">Durdur</string>
+    <string name="cd_preview_voice">Sesi önizle</string>
+    <string name="cd_stop_preview">Önizlemeyi durdur</string>
     <string name="cd_tab_voice">Metin ve Podcast Seslendirme</string>
     <string name="cd_tab_document">Dosya Okuma</string>
     <string name="cd_tab_settings">Ayarlar</string>
@@ -46,6 +48,14 @@
     <string name="label_select_host_voice">Sunucu Sesini Seç</string>
     <string name="label_select_guest_voice">Konuk Sesini Seç</string>
     <string name="label_no_voices_found">Cihazda kurulu ses bulunamadı</string>
+    <string name="label_no_voices_for_language">Seçili dilde ses bulunamadı</string>
+    <string name="label_language_filter">Dil</string>
+    <string name="label_all_languages">Tüm Diller</string>
     <string name="label_close">Kapat</string>
     <string name="label_paste">Yapıştır</string>
+    <string name="notif_channel_export_name">Ses Dışa Aktarma</string>
+    <string name="notif_channel_export_desc">Ses dosyalarının arka planda oluşturulma durumu</string>
+    <string name="notif_export_title">Read Aloud — Ses Oluşturuluyor</string>
+    <string name="notif_export_complete_title">Ses Dosyası Hazır</string>
+    <string name="notif_export_failed_title">Ses Oluşturulamadı</string>
 </resources>
