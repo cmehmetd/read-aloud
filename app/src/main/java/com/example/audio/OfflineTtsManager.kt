@@ -1,6 +1,7 @@
 package com.example.audio
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -57,6 +58,12 @@ class OfflineTtsManager(context: Context) {
     private fun initializeTts() {
         tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
                 configureListener()
                 loadAvailableVoices()
                 _isReady.value = true
@@ -105,8 +112,20 @@ class OfflineTtsManager(context: Context) {
             emptyList()
         }
 
+        // Only keep genuinely installed offline voices (avoid un-downloaded / network-only voices)
+        val offlineInstalled = rawVoices.filter { voice ->
+            val features = voice.features.orEmpty()
+            !voice.isNetworkConnectionRequired &&
+                !features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+        }
+        val usableVoices = offlineInstalled.ifEmpty {
+            rawVoices.filter { voice ->
+                !voice.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+            }
+        }.ifEmpty { rawVoices }
+
         val trLocale = Locale.forLanguageTag("tr")
-        val sortedVoices = rawVoices.sortedWith(
+        val sortedVoices = usableVoices.sortedWith(
             compareBy<Voice>(
                 { it.isNetworkConnectionRequired },
                 {
@@ -154,16 +173,22 @@ class OfflineTtsManager(context: Context) {
             stopPlayback()
             return
         }
+        if (!voiceMap.containsKey(voiceName)) {
+            loadAvailableVoices()
+        }
 
         val voice = voiceMap[voiceName]
         val sampleText = buildPreviewSentence(voice?.locale)
 
-        stopPlayback()
+        cancelActiveJobWithoutEngineStop()
         playbackJob = scope.launch {
             ttsOperationMutex.withLock {
                 _previewingVoiceName.value = voiceName
                 try {
-                    speakChunkSuspend(sampleText, voiceName, rate, pitch)
+                    val ok = speakChunkSuspend(sampleText, voiceName, rate, pitch)
+                    if (!ok) {
+                        onError("Bu ses cihazda önizlenemiyor")
+                    }
                 } finally {
                     _previewingVoiceName.value = null
                 }
@@ -199,7 +224,7 @@ class OfflineTtsManager(context: Context) {
         val chunks = splitIntoTtsChunks(text)
         if (chunks.isEmpty()) return
 
-        stopPlayback()
+        cancelActiveJobWithoutEngineStop()
         playbackJob = scope.launch {
             ttsOperationMutex.withLock {
                 _isPlaying.value = true
@@ -208,7 +233,10 @@ class OfflineTtsManager(context: Context) {
                     for (chunk in chunks) {
                         if (!_isPlaying.value) break
                         val ok = speakChunkSuspend(chunk, voiceName, rate, pitch)
-                        if (!ok) break
+                        if (!ok) {
+                            onError("Seslendirme başlatılamadı")
+                            break
+                        }
                     }
                 } finally {
                     _isPlaying.value = false
@@ -232,7 +260,7 @@ class OfflineTtsManager(context: Context) {
         }
         if (turns.isEmpty()) return
 
-        stopPlayback()
+        cancelActiveJobWithoutEngineStop()
         playbackJob = scope.launch {
             ttsOperationMutex.withLock {
                 _isPlaying.value = true
@@ -245,7 +273,10 @@ class OfflineTtsManager(context: Context) {
                         for (chunk in chunks) {
                             if (!_isPlaying.value) break
                             val ok = speakChunkSuspend(chunk, voiceName, rate, pitch)
-                            if (!ok) break
+                            if (!ok) {
+                                onError("Podcast seslendirmesi başlatılamadı")
+                                break
+                            }
                         }
                     }
                 } finally {
@@ -256,15 +287,19 @@ class OfflineTtsManager(context: Context) {
         }
     }
 
-    fun stopPlayback() {
+    private fun cancelActiveJobWithoutEngineStop() {
         playbackJob?.cancel()
         playbackJob = null
         _isPlaying.value = false
         _previewingVoiceName.value = null
         _activeSpeakerLabel.value = null
-        tts?.stop()
         utteranceWaiters.values.forEach { it.complete(false) }
         utteranceWaiters.clear()
+    }
+
+    fun stopPlayback() {
+        cancelActiveJobWithoutEngineStop()
+        tts?.stop()
     }
 
     suspend fun synthesizeSegmentsToWav(
@@ -321,6 +356,7 @@ class OfflineTtsManager(context: Context) {
         applyVoiceAndProsody(engine, voiceName, rate, pitch)
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC)
         }
         val result = engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
         if (result != TextToSpeech.SUCCESS) {
@@ -364,13 +400,19 @@ class OfflineTtsManager(context: Context) {
         engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
         val targetVoice = voiceName?.let { voiceMap[it] }
         if (targetVoice != null) {
-            engine.voice = targetVoice
+            val status = engine.setVoice(targetVoice)
+            if (status != TextToSpeech.SUCCESS) {
+                engine.language = targetVoice.locale
+            }
         } else {
             val defaultTr = voiceMap.values.firstOrNull {
                 it.locale.language == "tr" && !it.isNetworkConnectionRequired
             } ?: engine.defaultVoice
             if (defaultTr != null) {
-                engine.voice = defaultTr
+                val status = engine.setVoice(defaultTr)
+                if (status != TextToSpeech.SUCCESS) {
+                    engine.language = defaultTr.locale
+                }
             } else {
                 engine.language = Locale.forLanguageTag("tr-TR")
             }

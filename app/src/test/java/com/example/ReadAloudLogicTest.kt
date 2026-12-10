@@ -1,10 +1,12 @@
 package com.example
 
+import com.example.audio.OfflineAudioExporter
 import com.example.audio.PodcastScriptParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ReadAloudLogicTest {
 
@@ -33,5 +35,36 @@ class ReadAloudLogicTest {
         assertTrue(prompt.contains("Kuantum Bilgisayarlar"))
         assertTrue(prompt.contains("Sunucu:"))
         assertTrue(prompt.contains("Konuk:"))
+    }
+
+    @Test
+    fun wavRoundTripAndCombine_preservesAudioSamples() {
+        val tempFile = File.createTempFile("readaloud_test_", ".wav")
+        try {
+            val samples = shortArrayOf(1200, -1200, 3400, -3400, 500, -500)
+            OfflineAudioExporter.writeWavFile(
+                file = tempFile,
+                samples = samples,
+                sampleRate = 22050,
+                numChannels = 1
+            )
+
+            val parsed = OfflineAudioExporter.readWavFile(tempFile)
+            assertEquals(22050, parsed.sampleRate)
+            assertEquals(1, parsed.numChannels)
+            assertEquals(samples.toList(), parsed.pcmSamples.toList())
+
+            val combined = OfflineAudioExporter.combinePcmSegments(
+                segments = listOf(parsed, parsed),
+                targetSampleRate = 22050,
+                targetChannels = 1,
+                pauseMs = 10
+            )
+            assertTrue(combined.size > samples.size * 2)
+            assertTrue(OfflineAudioExporter.hasAudibleSamples(combined))
+            assertFalse(OfflineAudioExporter.hasAudibleSamples(ShortArray(100)))
+        } finally {
+            tempFile.delete()
+        }
     }
 }

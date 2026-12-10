@@ -147,7 +147,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             voiceName = voiceName,
             rate = settings.speechRate,
             pitch = settings.speechPitch,
-            onError = { _messages.tryEmit(appContext.getString(R.string.msg_tts_not_ready)) }
+            onError = { msg -> _messages.tryEmit(msg) }
         )
     }
 
@@ -173,7 +173,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             voiceName = state.settings.selectedVoiceName,
             rate = state.settings.speechRate,
             pitch = state.settings.speechPitch,
-            onError = { _messages.tryEmit(appContext.getString(R.string.msg_tts_not_ready)) }
+            onError = { msg -> _messages.tryEmit(msg) }
         )
     }
 
@@ -193,7 +193,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             voiceName = state.settings.selectedVoiceName,
             rate = state.settings.speechRate,
             pitch = state.settings.speechPitch,
-            onError = { _messages.tryEmit(appContext.getString(R.string.msg_tts_not_ready)) }
+            onError = { msg -> _messages.tryEmit(msg) }
         )
     }
 
@@ -220,7 +220,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             guestVoiceName = defaultGuestVoice,
             rate = state.settings.speechRate,
             pitch = state.settings.speechPitch,
-            onError = { _messages.tryEmit(appContext.getString(R.string.msg_tts_not_ready)) }
+            onError = { msg -> _messages.tryEmit(msg) }
         )
     }
 
