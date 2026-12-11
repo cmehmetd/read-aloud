@@ -171,14 +171,17 @@ fun VideoScreen(
         if (!showSlidePreview || parsedScript.scenes.isEmpty()) {
             null
         } else {
+            val isPortrait = parsedScript.resolution.height > parsedScript.resolution.width
+            val previewW = if (isPortrait) 360 else 640
+            val previewH = if (isPortrait) 640 else 360
             val dummyTimings = parsedScript.scenes.mapIndexed { idx, _ ->
                 HtmlSceneTiming(sceneIndex = idx, startMs = idx * 3500L, endMs = (idx + 1) * 3500L)
             }
             HtmlVideoParser.buildRuntimeHtml(
                 script = parsedScript,
                 sceneTimings = dummyTimings,
-                width = parsedScript.resolution.width,
-                height = parsedScript.resolution.height,
+                width = previewW,
+                height = previewH,
                 exportMode = false,
                 initialSceneIndex = manualPreviewIndex.coerceIn(0, parsedScript.scenes.lastIndex)
             )
@@ -1002,6 +1005,7 @@ private fun HtmlAnimatedWebViewPreview(
     key(recoveryKey) {
         val webViewHolder = remember { arrayOfNulls<WebView>(1) }
         val loadedHtmlRef = remember { arrayOfNulls<String>(1) }
+        val crashRecoveryScheduled = remember { booleanArrayOf(false) }
 
         DisposableEffect(Unit) {
             onDispose {
@@ -1017,7 +1021,7 @@ private fun HtmlAnimatedWebViewPreview(
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(AndroidColor.BLACK)
-                    setLayerType(View.LAYER_TYPE_NONE, null)
+                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                     isVerticalScrollBarEnabled = false
                     isHorizontalScrollBarEnabled = false
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1025,12 +1029,15 @@ private fun HtmlAnimatedWebViewPreview(
                     }
                     settings.apply {
                         javaScriptEnabled = true
-                        domStorageEnabled = true
+                        domStorageEnabled = false
+                        databaseEnabled = false
                         allowFileAccess = false
                         allowContentAccess = false
                         useWideViewPort = true
                         loadWithOverviewMode = true
                         cacheMode = WebSettings.LOAD_NO_CACHE
+                        setNeedInitialFocus(false)
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     }
                     webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(
@@ -1038,13 +1045,9 @@ private fun HtmlAnimatedWebViewPreview(
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val url = request?.url?.toString().orEmpty()
-                            val isFavicon = url.endsWith("/favicon.ico", ignoreCase = true)
-                            val allowed = !isFavicon && (
-                                url.startsWith("https://readaloud.local") ||
-                                    url.startsWith("about:") ||
-                                    url.startsWith("data:") ||
-                                    url.startsWith("blob:")
-                                )
+                            val allowed = url.startsWith("about:") ||
+                                url.startsWith("data:") ||
+                                url.startsWith("blob:")
                             return if (allowed) {
                                 null
                             } else {
@@ -1070,21 +1073,22 @@ private fun HtmlAnimatedWebViewPreview(
                             view: WebView?,
                             detail: RenderProcessGoneDetail?
                         ): Boolean {
-                            webViewHolder[0]?.let { destroyPreviewWebViewSafely(it) }
-                            webViewHolder[0] = null
-                            recoveryKey++
+                            if (!crashRecoveryScheduled[0]) {
+                                crashRecoveryScheduled[0] = true
+                                view?.post { recoveryKey++ }
+                            }
                             return true
                         }
                     }
                     loadedHtmlRef[0] = safeHtml
-                    loadDataWithBaseURL("https://readaloud.local/index.html", safeHtml, "text/html", "UTF-8", null)
+                    loadDataWithBaseURL(null, safeHtml, "text/html", "UTF-8", null)
                     webViewHolder[0] = this
                 }
             },
             update = { wv ->
                 if (loadedHtmlRef[0] != safeHtml) {
                     loadedHtmlRef[0] = safeHtml
-                    wv.loadDataWithBaseURL("https://readaloud.local/index.html", safeHtml, "text/html", "UTF-8", null)
+                    wv.loadDataWithBaseURL(null, safeHtml, "text/html", "UTF-8", null)
                 } else {
                     wv.evaluateJavascript(
                         "window.__readAloudPreviewScene && window.__readAloudPreviewScene($activeSceneIndex);",
@@ -1100,7 +1104,9 @@ private fun previewHtmlForSafeLoad(runtimeHtml: String): String = runtimeHtml
 
 private fun destroyPreviewWebViewSafely(wv: WebView) {
     try {
+        wv.onPause()
         wv.stopLoading()
+        wv.loadUrl("about:blank")
         (wv.parent as? ViewGroup)?.removeView(wv)
         wv.removeAllViews()
         wv.destroy()

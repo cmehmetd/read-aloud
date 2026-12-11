@@ -59,6 +59,7 @@ object HtmlVideoParser {
     private val htmlOpenRegex = Regex("""<html\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val bodyCloseRegex = Regex("""</body>""", RegexOption.IGNORE_CASE)
     private val htmlCloseRegex = Regex("""</html>""", RegexOption.IGNORE_CASE)
+    private val viewportMetaRegex = Regex("""<meta\b[^>]*\bname\s*=\s*["']viewport["'][^>]*/?>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     val SAMPLE_HTML_SCRIPT: String = """
 <!DOCTYPE html>
@@ -261,16 +262,21 @@ object HtmlVideoParser {
         phase: i * 0.9
       }));
 
+      let cachedAccent = null;
+
       function drawParticles(tSec) {
         if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
-          canvas.width = window.innerWidth || 1280;
-          canvas.height = window.innerHeight || 720;
+          canvas.width = window.innerWidth || 960;
+          canvas.height = window.innerHeight || 540;
+          cachedAccent = null;
         }
         const w = canvas.width;
         const h = canvas.height;
         ctx.clearRect(0, 0, w, h);
-        const accent = getComputedStyle(document.documentElement).getPropertyValue('--ra-accent').trim() || '#38BDF8';
-        ctx.fillStyle = accent;
+        if (!cachedAccent) {
+          cachedAccent = getComputedStyle(document.documentElement).getPropertyValue('--ra-accent').trim() || '#38BDF8';
+        }
+        ctx.fillStyle = cachedAccent;
         dots.forEach((d) => {
           const x = ((d.bx / 100) * w + Math.sin(tSec * d.speed + d.phase) * 32 + w) % w;
           const y = ((d.by / 100) * h + Math.cos(tSec * d.speed * 0.8 + d.phase) * 26 + h) % h;
@@ -286,8 +292,12 @@ object HtmlVideoParser {
         drawParticles((info.timeMs || 0) / 1000);
       };
 
+      let lastLiveDrawMs = 0;
       function liveLoop(now) {
-        drawParticles(now / 1000);
+        if (now - lastLiveDrawMs >= 42) {
+          lastLiveDrawMs = now;
+          drawParticles(now / 1000);
+        }
         requestAnimationFrame(liveLoop);
       }
       requestAnimationFrame(liveLoop);
@@ -420,8 +430,16 @@ object HtmlVideoParser {
         exportMode: Boolean,
         initialSceneIndex: Int = 0
     ): String {
-        val baseHtml = script.rawHtml.ifBlank { SAMPLE_HTML_SCRIPT }
+        val rawBaseHtml = script.rawHtml.ifBlank { SAMPLE_HTML_SCRIPT }
+        val baseHtml = if (!exportMode) {
+            viewportMetaRegex.replace(rawBaseHtml, "")
+        } else {
+            rawBaseHtml
+        }
         val tokens = resolveThemeTokens(script.themeName)
+        val referenceWidth = if (height > width) 720f else 1280f
+        val viewportScale = (width.toFloat() / referenceWidth).coerceIn(0.45f, 1.5f)
+        val scaledFontSizePx = (script.defaultFontSizeSp * viewportScale).toInt().coerceAtLeast(12)
         val transitionMs = if (script.transitionType == VideoTransitionType.NONE) {
             0L
         } else {
@@ -458,7 +476,7 @@ $previewViewportMeta
   --ra-text: ${tokens.titleColor};
   --ra-muted: ${tokens.mutedColor};
   --ra-accent: ${tokens.accentColor};
-  --ra-font-size: ${script.defaultFontSizeSp.toInt()}px;
+  --ra-font-size: ${scaledFontSizePx}px;
   --ra-transition-ms: ${transitionMs}ms;
 }
 html, body {
@@ -493,13 +511,13 @@ ${if (script.showCounter) """
   top: 2.8vh;
   right: 3vw;
   z-index: 9999;
-  padding: 6px 14px;
+  padding: 0.9vh 1.6vw;
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.55);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: var(--ra-text);
   font-family: system-ui, -apple-system, sans-serif;
-  font-size: 14px;
+  font-size: clamp(10px, 1.8vw, 18px);
   font-weight: 700;
   letter-spacing: 0.04em;
   pointer-events: none;
@@ -513,7 +531,8 @@ ${if (script.showProgressBar) """
   left: 3vw;
   right: 3vw;
   bottom: 2.2vh;
-  height: 5px;
+  height: 0.7vh;
+  min-height: 4px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
   z-index: 9999;
@@ -543,7 +562,11 @@ ${if (script.showProgressBar) """
   var baseEpoch = Date.now();
   var activeSceneIdx = -1;
   var prevSceneIdx = -1;
-  var currentSceneElapsedMs = 0;
+  var cachedScenes = null;
+  var cachedCounterEl = null;
+  var cachedFillEl = null;
+  var lastTransitionDone = false;
+  var lastHudPct = -1;
 
   if (EXPORT_MODE) {
     window.performance.now = function () { return virtualTimeMs; };
@@ -567,6 +590,7 @@ ${if (script.showProgressBar) """
   }
 
   function ensureHudAndTagScenes() {
+    if (cachedScenes && cachedScenes.length > 0) return cachedScenes;
     var scenes = findSceneElements();
     scenes.forEach(function (el, idx) {
       el.setAttribute('data-ra-scene-idx', String(idx));
@@ -578,6 +602,9 @@ ${if (script.showProgressBar) """
       var counter = document.createElement('div');
       counter.id = 'ra-hud-counter';
       document.body.appendChild(counter);
+      cachedCounterEl = counter;
+    } else {
+      cachedCounterEl = document.getElementById('ra-hud-counter');
     }
     if (document.body && !document.getElementById('ra-hud-progress-track')) {
       var track = document.createElement('div');
@@ -586,85 +613,104 @@ ${if (script.showProgressBar) """
       fill.id = 'ra-hud-progress-fill';
       track.appendChild(fill);
       document.body.appendChild(track);
+      cachedFillEl = fill;
+    } else {
+      cachedFillEl = document.getElementById('ra-hud-progress-fill');
     }
+    cachedScenes = scenes;
     return scenes;
   }
 
   function applySceneVisualState(scenes, targetIdx, sceneElapsedMs, globalProgress) {
     var total = Math.max(scenes.length, 1);
     var safeIdx = Math.max(0, Math.min(targetIdx, total - 1));
-    if (safeIdx !== activeSceneIdx) {
+    var sceneChanged = (safeIdx !== activeSceneIdx);
+    if (sceneChanged) {
       prevSceneIdx = activeSceneIdx;
       activeSceneIdx = safeIdx;
+      lastTransitionDone = false;
     }
 
     var tProgress = (TRANSITION_MS > 0 && prevSceneIdx >= 0 && sceneElapsedMs < TRANSITION_MS)
       ? Math.max(0, Math.min(1, sceneElapsedMs / TRANSITION_MS))
       : 1;
-    var eased = tProgress * tProgress * (3 - 2 * tProgress);
+    var inTransition = tProgress < 1;
 
-    scenes.forEach(function (el, idx) {
-      var isCurrent = idx === safeIdx;
-      var isLeaving = (idx === prevSceneIdx && tProgress < 1 && prevSceneIdx !== safeIdx);
-      el.classList.toggle('is-active', isCurrent);
-      el.classList.toggle('is-leaving', isLeaving);
-      el.setAttribute('data-active', isCurrent ? 'true' : 'false');
+    if (sceneChanged || inTransition || !lastTransitionDone) {
+      var eased = tProgress * tProgress * (3 - 2 * tProgress);
+      for (var idx = 0; idx < scenes.length; idx++) {
+        var el = scenes[idx];
+        var isCurrent = idx === safeIdx;
+        var isLeaving = (idx === prevSceneIdx && inTransition && prevSceneIdx !== safeIdx);
+        if (sceneChanged || isLeaving || idx === prevSceneIdx) {
+          el.classList.toggle('is-active', isCurrent);
+          el.classList.toggle('is-leaving', isLeaving);
+          el.setAttribute('data-active', isCurrent ? 'true' : 'false');
+        }
+        if (!el.classList.contains('ra-managed')) continue;
 
-      if (!el.classList.contains('ra-managed')) return;
-
-      if (EXPORT_MODE) {
-        el.style.transition = 'none';
-        if (isCurrent) {
-          if (TRANSITION_TYPE === 'slide' && tProgress < 1) {
-            el.style.opacity = '1';
-            el.style.transform = 'translateX(' + ((1 - eased) * 100) + '%)';
-          } else if (TRANSITION_TYPE === 'fade' && tProgress < 1) {
-            var opIn = tProgress < 0.5 ? 0 : (tProgress - 0.5) * 2;
-            el.style.opacity = String(opIn);
-            el.style.transform = 'none';
-          } else if (TRANSITION_TYPE === 'crossfade' && tProgress < 1) {
-            el.style.opacity = String(eased);
-            el.style.transform = 'none';
-          } else {
-            el.style.opacity = '1';
-            el.style.transform = 'none';
-          }
-        } else if (isLeaving) {
-          if (TRANSITION_TYPE === 'slide') {
-            el.style.opacity = '1';
-            el.style.transform = 'translateX(' + (-eased * 100) + '%)';
-          } else if (TRANSITION_TYPE === 'fade') {
-            var opOut = tProgress < 0.5 ? (1 - tProgress * 2) : 0;
-            el.style.opacity = String(opOut);
-            el.style.transform = 'none';
-          } else if (TRANSITION_TYPE === 'crossfade') {
-            el.style.opacity = String(1 - eased);
-            el.style.transform = 'none';
+        if (EXPORT_MODE) {
+          if (sceneChanged) el.style.transition = 'none';
+          if (isCurrent) {
+            el.style.visibility = 'visible';
+            if (TRANSITION_TYPE === 'slide' && inTransition) {
+              el.style.opacity = '1';
+              el.style.transform = 'translateX(' + ((1 - eased) * 100) + '%)';
+            } else if (TRANSITION_TYPE === 'fade' && inTransition) {
+              var opIn = tProgress < 0.5 ? 0 : (tProgress - 0.5) * 2;
+              el.style.opacity = String(opIn);
+              el.style.transform = 'none';
+            } else if (TRANSITION_TYPE === 'crossfade' && inTransition) {
+              el.style.opacity = String(eased);
+              el.style.transform = 'none';
+            } else {
+              el.style.opacity = '1';
+              el.style.transform = 'none';
+            }
+          } else if (isLeaving) {
+            el.style.visibility = 'visible';
+            if (TRANSITION_TYPE === 'slide') {
+              el.style.opacity = '1';
+              el.style.transform = 'translateX(' + (-eased * 100) + '%)';
+            } else if (TRANSITION_TYPE === 'fade') {
+              var opOut = tProgress < 0.5 ? (1 - tProgress * 2) : 0;
+              el.style.opacity = String(opOut);
+              el.style.transform = 'none';
+            } else if (TRANSITION_TYPE === 'crossfade') {
+              el.style.opacity = String(1 - eased);
+              el.style.transform = 'none';
+            } else {
+              el.style.opacity = '0';
+              el.style.transform = 'none';
+            }
           } else {
             el.style.opacity = '0';
+            el.style.visibility = 'hidden';
             el.style.transform = 'none';
           }
         } else {
-          el.style.opacity = '0';
-          el.style.transform = 'none';
+          el.style.transition = TRANSITION_MS > 0
+            ? ('opacity ' + TRANSITION_MS + 'ms ease, transform ' + TRANSITION_MS + 'ms ease')
+            : 'none';
+          el.style.visibility = isCurrent ? 'visible' : 'hidden';
+          el.style.opacity = isCurrent ? '1' : '0';
+          el.style.transform = isCurrent ? 'translateX(0)' : 'translateX(24px)';
         }
-      } else {
-        el.style.transition = TRANSITION_MS > 0
-          ? ('opacity ' + TRANSITION_MS + 'ms ease, transform ' + TRANSITION_MS + 'ms ease')
-          : 'none';
-        el.style.opacity = isCurrent ? '1' : '0';
-        el.style.transform = isCurrent ? 'translateX(0)' : 'translateX(24px)';
       }
-    });
-
-    var counterEl = document.getElementById('ra-hud-counter');
-    if (counterEl) {
-      counterEl.textContent = (safeIdx + 1) + ' / ' + total;
+      if (!inTransition) {
+        lastTransitionDone = true;
+      }
+      if (cachedCounterEl && sceneChanged) {
+        cachedCounterEl.textContent = (safeIdx + 1) + ' / ' + total;
+      }
     }
-    var fillEl = document.getElementById('ra-hud-progress-fill');
-    if (fillEl) {
-      var pct = Math.max(0, Math.min(100, (EXPORT_MODE ? globalProgress : ((safeIdx + 1) / total)) * 100));
-      fillEl.style.width = pct.toFixed(2) + '%';
+
+    if (cachedFillEl) {
+      var pct = Math.round(Math.max(0, Math.min(100, (EXPORT_MODE ? globalProgress : ((safeIdx + 1) / total)) * 100)) * 4) / 4;
+      if (pct !== lastHudPct) {
+        lastHudPct = pct;
+        cachedFillEl.style.width = pct + '%';
+      }
     }
   }
 
@@ -691,6 +737,7 @@ ${if (script.showProgressBar) """
   }
 
   window.__readAloudInitTimeline = function () {
+    cachedScenes = null;
     var scenes = ensureHudAndTagScenes();
     applySceneVisualState(scenes, 0, 0, 0);
     if (EXPORT_MODE) {
@@ -701,7 +748,6 @@ ${if (script.showProgressBar) """
 
   window.__readAloudSeekTo = function (timeMs, sceneIdx, sceneElapsedMs, sceneDurationMs, sceneProgress) {
     virtualTimeMs = timeMs;
-    currentSceneElapsedMs = sceneElapsedMs;
     var scenes = ensureHudAndTagScenes();
     var globalProgress = TOTAL_DURATION_MS > 0 ? Math.max(0, Math.min(1, timeMs / TOTAL_DURATION_MS)) : 0;
     applySceneVisualState(scenes, sceneIdx, sceneElapsedMs, globalProgress);
@@ -722,10 +768,12 @@ ${if (script.showProgressBar) """
     }
 
     if (EXPORT_MODE) {
-      var pending = rafQueue.slice();
-      rafQueue = [];
-      for (var i = 0; i < pending.length; i++) {
-        try { pending[i].cb(timeMs); } catch (e) {}
+      if (rafQueue.length > 0) {
+        var pending = rafQueue;
+        rafQueue = [];
+        for (var i = 0; i < pending.length; i++) {
+          try { pending[i].cb(timeMs); } catch (e) {}
+        }
       }
       scrubWebAnimations(timeMs, sceneElapsedMs);
     }
@@ -735,12 +783,13 @@ ${if (script.showProgressBar) """
 
   window.__readAloudPreviewScene = function (sceneIdx) {
     var scenes = ensureHudAndTagScenes();
-    scenes.forEach(function (el, idx) {
-      if (idx === sceneIdx) {
-        el.classList.remove('is-active');
-        void el.offsetWidth;
+    for (var i = 0; i < scenes.length; i++) {
+      if (i === sceneIdx) {
+        scenes[i].classList.remove('is-active');
+        void scenes[i].offsetWidth;
       }
-    });
+    }
+    activeSceneIdx = -1;
     applySceneVisualState(scenes, sceneIdx, TRANSITION_MS + 10, (sceneIdx + 1) / Math.max(scenes.length, 1));
     return true;
   };

@@ -10,7 +10,9 @@ import com.example.audio.OfflineAudioExporter
 import com.example.audio.OfflineTtsManager
 import com.example.audio.SsmlSegment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -23,6 +25,7 @@ import kotlin.coroutines.coroutineContext
 object HtmlVideoExporter {
 
     private const val SILENT_SCENE_DEFAULT_MS = 3000L
+    private const val HTML_VIDEO_FPS = 20
 
     suspend fun exportHtmlVideo(
         context: Context,
@@ -230,6 +233,13 @@ object HtmlVideoExporter {
     ) {
         val width = MarkdownVideoExporter.align16(script.resolution.width)
         val height = MarkdownVideoExporter.align16(script.resolution.height)
+        // Cap offscreen WebView raster resolution (GLES GL_LINEAR upscales crisply to 720p/1080p)
+        // to halve renderer memory footprint and ~2x HTML frame draw speed.
+        val (renderWidth, renderHeight) = when {
+            width > height && width >= 1280 -> 960 to 540
+            height > width && height >= 1280 -> 540 to 960
+            else -> width to height
+        }
         val bitrate = when {
             width >= 1920 -> 4_500_000
             width >= 1280 -> 2_800_000
@@ -239,18 +249,21 @@ object HtmlVideoExporter {
         val runtimeHtml = HtmlVideoParser.buildRuntimeHtml(
             script = script,
             sceneTimings = timings,
-            width = width,
-            height = height,
+            width = renderWidth,
+            height = renderHeight,
             exportMode = true,
             initialSceneIndex = 0
         )
 
-        val fps = MarkdownVideoExporter.VIDEO_FPS
+        // Allow any just-unmounted preview WebView renderer teardown to finish cleanly before binding export WebView.
+        delay(180L)
+
+        val fps = HTML_VIDEO_FPS
         val webRenderer = HtmlWebViewFrameRenderer.createAndLoad(
             context = context,
             runtimeHtml = runtimeHtml,
-            width = width,
-            height = height
+            width = renderWidth,
+            height = renderHeight
         )
 
         // Dedicated single-thread executor preserves OpenGL ES / EGL thread affinity across Dispatchers.Main suspends!
@@ -278,7 +291,8 @@ object HtmlVideoExporter {
                 var wroteVideoSample = false
                 var lastVideoPtsUs = -1L
                 var lastAudioPtsUs = -1L
-                val frameBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                var frontBitmap = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
+                var backBitmap = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
 
                 fun ensureTracksConfigured(videoFormat: MediaFormat?) {
                     if (!videoTrackConfigured && videoFormat != null) {
@@ -360,30 +374,49 @@ object HtmlVideoExporter {
                     val totalFrames = ((totalDurationMs * fps) / 1000L).coerceAtLeast(fps.toLong())
                     val glRenderer = MarkdownVideoExporter.GlQuadTextureRenderer()
 
-                    for (frameIdx in 0L until totalFrames) {
-                        coroutineContext.ensureActive()
-                        val timeMs = (frameIdx * 1000L) / fps
-                        val timingIdx = findTimingIndex(timings, timeMs)
+                    suspend fun renderFrameInto(idx: Long, targetBitmap: Bitmap) {
+                        val tMs = (idx * 1000L) / fps
+                        val timingIdx = findTimingIndex(timings, tMs)
                         val timing = timings[timingIdx]
-                        val sceneElapsedMs = (timeMs - timing.startMs).coerceAtLeast(0L)
+                        val sceneElapsedMs = (tMs - timing.startMs).coerceAtLeast(0L)
                         val sceneProgress = (sceneElapsedMs.toFloat() / timing.durationMs.toFloat()).coerceIn(0f, 1f)
-
                         webRenderer.renderFrame(
-                            timeMs = timeMs,
+                            timeMs = tMs,
                             sceneIndex = timing.sceneIndex,
                             sceneElapsedMs = sceneElapsedMs,
                             sceneDurationMs = timing.durationMs,
                             sceneProgress = sceneProgress,
-                            outBitmap = frameBitmap
+                            outBitmap = targetBitmap
                         )
+                    }
 
-                        glRenderer.uploadBitmap(frameBitmap)
+                    // Pre-render frame 0 before starting double-buffered GL/WebView overlap loop
+                    renderFrameInto(0L, frontBitmap)
+
+                    for (frameIdx in 0L until totalFrames) {
+                        coroutineContext.ensureActive()
+
+                        val nextIdx = frameIdx + 1L
+                        val nextRenderDeferred = if (nextIdx < totalFrames) {
+                            async(Dispatchers.Main) {
+                                renderFrameInto(nextIdx, backBitmap)
+                            }
+                        } else {
+                            null
+                        }
+
+                        glRenderer.uploadBitmap(frontBitmap)
                         glRenderer.drawFrame(width, height)
                         val ptsNs = (frameIdx * 1_000_000_000L) / fps
                         eglSurfaceHelper.setPresentationTime(ptsNs)
                         eglSurfaceHelper.swapBuffers()
 
                         drainVideoEncoder(endOfStream = false)
+
+                        nextRenderDeferred?.await()
+                        val swap = frontBitmap
+                        frontBitmap = backBitmap
+                        backBitmap = swap
 
                         if (frameIdx % (fps / 2).coerceAtLeast(1) == 0L || frameIdx == totalFrames - 1L) {
                             onProgress(((frameIdx + 1).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f))
@@ -409,7 +442,8 @@ object HtmlVideoExporter {
 
                     muxer.finish()
                 } finally {
-                    frameBitmap.recycle()
+                    frontBitmap.recycle()
+                    backBitmap.recycle()
                     aacReader?.close()
                     if (!encoderReleased) {
                         try { encoder.stop() } catch (_: Exception) {}

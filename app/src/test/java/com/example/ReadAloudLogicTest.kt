@@ -298,6 +298,7 @@ class ReadAloudLogicTest {
     fun formatVideoPrompt_enforcesSingleFileHtmlCssJsAndSsml() {
         val prompt = PromptTemplates.formatVideoPrompt("Güneş Enerjisi")
         assertTrue(prompt.contains("Güneş Enerjisi"))
+        assertTrue(prompt.contains("PowerPoint"))
         assertTrue(prompt.contains("<!DOCTYPE html>"))
         assertTrue(prompt.contains("<style>"))
         assertTrue(prompt.contains("<script>"))
@@ -305,7 +306,7 @@ class ReadAloudLogicTest {
         assertTrue(prompt.contains("onVideoFrame"))
         assertTrue(prompt.contains("--ra-accent"))
         assertTrue(prompt.contains("SSML"))
-        assertTrue(prompt.contains("telaffuzuna"))
+        assertTrue(prompt.contains("okunuşuyla"))
         assertFalse(prompt.contains(PromptTemplates.TOPIC_PLACEHOLDER))
 
         val custom = PromptTemplates.formatVideoPrompt(
@@ -399,6 +400,23 @@ class ReadAloudLogicTest {
         assertTrue(runtime.contains("window.__readAloudSeekTo"))
         assertTrue(runtime.contains("--ra-accent: #F59E0B"))
         assertTrue(runtime.contains("EXPORT_MODE = true"))
+
+        val withExtraViewport = """
+            <!DOCTYPE html><html><head>
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            </head><body><section class="scene" data-narration="Test"></section></body></html>
+        """.trimIndent()
+        val parsedLandscape = HtmlVideoParser.parse(withExtraViewport)
+        val previewRuntime = HtmlVideoParser.buildRuntimeHtml(
+            script = parsedLandscape,
+            sceneTimings = listOf(HtmlSceneTiming(0, 0L, 3000L)),
+            width = 640,
+            height = 360,
+            exportMode = false
+        )
+        assertTrue(previewRuntime.contains("width=640"))
+        assertFalse(previewRuntime.contains("width=device-width"))
+        assertTrue(previewRuntime.contains("--ra-font-size: 16px"))
     }
 
     @Test

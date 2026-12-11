@@ -19,12 +19,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
@@ -37,12 +38,16 @@ class HtmlWebViewFrameRenderer private constructor(
 
     private var webView: WebView? = null
     private val rendererGone = AtomicBoolean(false)
+    private val recoveryAttempts = AtomicInteger(0)
+    private var rendererDisabledAfterCrash = false
     private var reusableCanvas: Canvas? = null
     private var lastBitmapIdentity: Int = 0
     private val visualRequestCounter = AtomicLong(1L)
+    private var visualCallbacksSupported: Boolean = false
 
     companion object {
         private const val TAG = "HtmlWebViewRenderer"
+        private const val MAX_RECOVERY_ATTEMPTS = 2
 
         suspend fun createAndLoad(
             context: Context,
@@ -77,7 +82,9 @@ class HtmlWebViewFrameRenderer private constructor(
         val wv = WebView(appContext)
         val pageLoaded = CompletableDeferred<Unit>()
 
-        wv.setLayerType(View.LAYER_TYPE_NONE, null)
+        // Use CPU Skia software layer (without enableSlowWholeDocumentDraw) so Chromium never spawns
+        // a competing SwiftShader/GPU compositing context alongside MediaCodec + EGL encoder.
+        wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         wv.setBackgroundColor(Color.BLACK)
         wv.isVerticalScrollBarEnabled = false
         wv.isHorizontalScrollBarEnabled = false
@@ -88,13 +95,16 @@ class HtmlWebViewFrameRenderer private constructor(
 
         wv.settings.apply {
             javaScriptEnabled = true
-            domStorageEnabled = true
+            domStorageEnabled = false
+            databaseEnabled = false
             allowFileAccess = false
             allowContentAccess = false
             useWideViewPort = false
             loadWithOverviewMode = false
             cacheMode = WebSettings.LOAD_NO_CACHE
             mediaPlaybackRequiresUserGesture = true
+            setNeedInitialFocus(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
 
         wv.webChromeClient = object : WebChromeClient() {
@@ -107,13 +117,9 @@ class HtmlWebViewFrameRenderer private constructor(
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val url = request?.url?.toString().orEmpty()
-                val isFavicon = url.endsWith("/favicon.ico", ignoreCase = true)
-                val isLocalAllowed = !isFavicon && (
-                    url.startsWith("https://readaloud.local") ||
-                        url.startsWith("about:") ||
-                        url.startsWith("data:") ||
-                        url.startsWith("blob:")
-                    )
+                val isLocalAllowed = url.startsWith("about:") ||
+                    url.startsWith("data:") ||
+                    url.startsWith("blob:")
                 return if (isLocalAllowed) {
                     null
                 } else {
@@ -143,7 +149,7 @@ class HtmlWebViewFrameRenderer private constructor(
         webView = wv
         layoutWebView(wv, width, height)
         wv.loadDataWithBaseURL(
-            "https://readaloud.local/index.html",
+            null,
             runtimeHtml,
             "text/html",
             "UTF-8",
@@ -156,7 +162,8 @@ class HtmlWebViewFrameRenderer private constructor(
         if (!rendererGone.get()) {
             layoutWebView(wv, width, height)
             evaluateJsOnMain("window.__readAloudInitTimeline && window.__readAloudInitTimeline();")
-            awaitVisualStateOnMain(timeoutMs = 200L)
+            // Probe once whether unattached WebView fires VisualStateCallback quickly; avoid per-frame 90ms stalls if unsupported.
+            visualCallbacksSupported = awaitVisualStateOnMain(timeoutMs = 80L)
         }
     }
 
@@ -168,8 +175,10 @@ class HtmlWebViewFrameRenderer private constructor(
         sceneProgress: Float,
         outBitmap: Bitmap
     ) = withContext(Dispatchers.Main) {
+        if (rendererDisabledAfterCrash) return@withContext
+
         if (rendererGone.get() || webView == null) {
-            initWebViewOnMain()
+            if (!tryRecoverWebViewOnMain()) return@withContext
         }
         val wv = webView ?: return@withContext
         layoutWebView(wv, width, height)
@@ -178,14 +187,16 @@ class HtmlWebViewFrameRenderer private constructor(
         val jsCall = "window.__readAloudSeekTo && window.__readAloudSeekTo($timeMs, $sceneIndex, $sceneElapsedMs, $sceneDurationMs, $clampedProgress);"
         evaluateJsOnMain(jsCall)
 
-        // If renderer crashed mid-frame, recover once and re-seek before drawing
         if (rendererGone.get()) {
-            initWebViewOnMain()
-            if (rendererGone.get()) return@withContext
+            if (!tryRecoverWebViewOnMain()) return@withContext
             evaluateJsOnMain(jsCall)
         }
 
-        awaitVisualStateOnMain(timeoutMs = 90L)
+        if (visualCallbacksSupported) {
+            awaitVisualStateOnMain(timeoutMs = 16L)
+        } else {
+            webView?.invalidate()
+        }
 
         val activeWv = webView ?: return@withContext
         if (rendererGone.get()) return@withContext
@@ -199,14 +210,29 @@ class HtmlWebViewFrameRenderer private constructor(
                 lastBitmapIdentity = identity
             }
         }
-        outBitmap.eraseColor(Color.BLACK)
         activeWv.draw(canvas)
+    }
+
+    private suspend fun tryRecoverWebViewOnMain(): Boolean {
+        val attempt = recoveryAttempts.incrementAndGet()
+        if (attempt > MAX_RECOVERY_ATTEMPTS) {
+            rendererDisabledAfterCrash = true
+            destroyWebViewOnMain()
+            return false
+        }
+        initWebViewOnMain()
+        if (rendererGone.get()) {
+            rendererDisabledAfterCrash = true
+            destroyWebViewOnMain()
+            return false
+        }
+        return true
     }
 
     private suspend fun evaluateJsOnMain(script: String) {
         val wv = webView ?: return
         if (rendererGone.get()) return
-        withTimeoutOrNull(1_000L) {
+        withTimeoutOrNull(500L) {
             suspendCancellableCoroutine { cont ->
                 try {
                     wv.evaluateJavascript(script) {
@@ -219,9 +245,9 @@ class HtmlWebViewFrameRenderer private constructor(
         }
     }
 
-    private suspend fun awaitVisualStateOnMain(timeoutMs: Long) {
-        val wv = webView ?: return
-        if (rendererGone.get()) return
+    private suspend fun awaitVisualStateOnMain(timeoutMs: Long): Boolean {
+        val wv = webView ?: return false
+        if (rendererGone.get()) return false
         val done = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 val reqId = visualRequestCounter.getAndIncrement()
@@ -239,12 +265,10 @@ class HtmlWebViewFrameRenderer private constructor(
                 }
             }
         }
-        if (done == null && !rendererGone.get()) {
-            delay(4L)
-        }
+        return done != null
     }
 
-    suspend fun closeAsync() = withContext(Dispatchers.Main) {
+    suspend fun closeAsync() = withContext(NonCancellable + Dispatchers.Main) {
         destroyWebViewOnMain()
     }
 
@@ -259,7 +283,9 @@ class HtmlWebViewFrameRenderer private constructor(
         val wv = webView ?: return
         webView = null
         try {
+            wv.onPause()
             wv.stopLoading()
+            wv.loadUrl("about:blank")
             (wv.parent as? ViewGroup)?.removeView(wv)
             wv.removeAllViews()
             wv.destroy()
