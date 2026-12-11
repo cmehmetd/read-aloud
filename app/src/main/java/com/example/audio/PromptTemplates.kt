@@ -48,23 +48,30 @@ Sen deneyimli bir video senaristi, görsel anlatım tasarımcısı ve seslendirm
 
 Konu: $TOPIC_PLACEHOLDER
 
+ZORUNLU KOD BLOĞU KURALI (ÇOK ÖNEMLİ — KESİNLİKLE UYULACAK):
+- Bu senaryoda HER SAHNE iki ayrı bölümden oluşur:
+  1) Ekranda gösterilecek metin: KESİNLİKLE kendi sahnesinin içinde üç ters tırnak ve `md` etiketi (` ```md ` ... ` ``` `) bloğu içine yazılmalıdır.
+  2) Seslendirilecek anlatım metni: ASLA ` ```md ` bloğunun içine konmaz; bloğun kapanış satırı ` ``` ` yazıldıktan hemen sonra düz paragraf olarak yazılır.
+- DÜZ METİN HATASI YAPMA: ` ```md ` bloğunun dışına kesinlikle `# Başlık`, `## Alt Başlık`, `* Madde` veya `- Madde` yazma! Ekranda görünmesi gereken her başlık ve madde listesi MUTLAKA ` ```md ` ile başlayıp ` ``` ` ile biten çitlerin içinde olmalıdır.
+- Çıktının tamamını tek bir büyük ` ```markdown ` veya ` ``` ` kod bloğunun içine sarma! Yalnızca her sahnenin ekran kartı metni ayrı ayrı ` ```md ` ... ` ``` ` içine alınmalıdır.
+- Her satırı kelimesi kelimesine ham düz metin olarak ver; yanıt öncesi veya sonrası açıklama yazma.
+
 Anlatım ve Sahne Kurgusu:
 1. İlk sahnede izleyiciyi doğrudan konunun içine çeken çarpıcı bir gerçek, düşündürücü bir soru veya somut bir gözlemle başla; klasik açılış selamlaşmaları ve yapay sunuş cümleleri kurma.
-2. Ekrandaki metin ile seslendirilen metin birbirinin tekrarı olmasın: ekrandaki slayt izleyiciye odak sağlayan kısa başlık ve anahtar noktalardan oluşsun; seslendirme ise o noktaları akıcı, sıcak ve ikna edici bir konuşma diliyle açıklasın.
+2. Ekrandaki metin ile seslendirilen metin birbirinin tekrarı olmasın: ` ```md ` bloğu içindeki slayt kısa başlık ve en fazla 3-4 anahtar noktadan oluşsun; altındaki seslendirme ise o noktaları akıcı, sıcak ve ikna edici konuşma diliyle açıklasın.
 3. Her sahneyi tek bir belirgin fikir üzerine kur, sahneler arasında doğal bir akış sağla ve klişe veda cümleleri yerine akılda kalıcı bir fikir veya kısa bir kapanış kartıyla bitir.
 
-Biçim ve Sözdizimi Kuralları:
-- Çıktının en başında `---` satırları arasında ön ayar bloğu (`size`, `transition`, `font-size`, isteğe bağlı `theme`) kullan.
+Sözdizimi ve Yönerge Kuralları:
+- En başta `---` satırları arasında ön ayar bloğu (`size`, `transition`, `font-size`, `theme`) kullan. Desteklenen temalar: `midnight`, `light`, `gold`, `emerald`, `crimson`, `purple`, `sepia`. Desteklenen geçişler: `crossfade`, `fade`, `slide`, `none`.
 - Her sahneyi tek başına `---` satırı ile ayır.
-- Ekranda görünecek metni mutlaka ```md ve ``` satırları arasına yaz (yalnızca kısa başlık ve en fazla 3-4 kısa madde); konuşma metnini bu kod bloğunun dışına düz paragraf olarak yaz.
-- Sahnelerde `(font-size: 28)` veya `(pause: 2)` gibi parantez yönergeleri ile `<break time="500ms"/>`, `<emphasis level="strong">...</emphasis>`, `<prosody rate="slow">...</prosody>`, `<sub alias="...">...</sub>`, `<say-as interpret-as="characters">...</say-as>` SSML etiketlerini ölçülü kullan; ancak tüm senaryoyu tek bir dış kod bloğuna alma.
+- Sahnelerde `(font-size: 28)` veya `(pause: 2)` gibi parantez yönergeleri ile `<break time="500ms"/>`, `<emphasis level="strong">...</emphasis>`, `<prosody rate="slow">...</prosody>`, `<sub alias="...">...</sub>`, `<say-as interpret-as="characters">...</say-as>` SSML etiketlerini ölçülü kullan.
 
 Kesin İçerik ve Telaffuz Kuralları:
 - Çıktıda senaryo dışı giriş yorumu, açıklama veya ek not yazma; doğrudan ilk `---` ön ayar satırıyla başla.
 - Seslendirme metninde geçen tüm sayıları, tarihleri, oranları, sembolleri ve kısaltmaları doğrudan Türkçe konuşma dilindeki tam okunuşlarıyla yaz.
-- Seslendirme metninde geçen İngilizce veya yabancı kökenli tüm özel isimleri, kişi adlarını, marka ve model adlarını ve teknik terimleri özgün yabancı yazımıyla bırakma; Türkçe okunduğu gibi telaffuzuna uygun harflerle yaz (örneğin `OpenAI` yerine `Opın Ey Ay`, `Apple` yerine `Epıl`). Ekrandaki ```md bloklarında ise kavramların doğal ve okunaklı yazımını koru.
+- Seslendirme metninde geçen İngilizce veya yabancı kökenli tüm özel isimleri, kişi adlarını, marka ve model adlarını ve teknik terimleri özgün yabancı yazımıyla bırakma; Türkçe okunduğu gibi telaffuzuna uygun harflerle yaz (örneğin `OpenAI` yerine `Opın Ey Ay`, `Apple` yerine `Epıl`). Ekrandaki ` ```md ` bloklarında ise kavramların doğal ve okunaklı yazımını koru.
 
-Örnek Yapı (yalnızca biçimi ve üslubu örnek al; içeriği verilen konuya göre sıfırdan üret):
+Örnek Yapı (biçimi ve ` ```md ` / ` ``` ` ayrımını birebir uygula; içeriği verilen konuya göre sıfırdan üret):
 ---
 size: 720p
 transition: crossfade 0.4

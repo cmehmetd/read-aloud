@@ -12,6 +12,8 @@ import com.example.ui.components.applySsmlInsertion
 import com.example.video.MarkdownVideoParser
 import com.example.video.MarkdownVisualLine
 import com.example.video.VideoResolution
+import com.example.video.VideoStyleDefaults
+import com.example.video.VideoTheme
 import com.example.video.VideoTransitionType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -291,9 +293,10 @@ class ReadAloudLogicTest {
     }
 
     @Test
-    fun formatVideoPrompt_includesExamplesAndReplacesTopic() {
+    fun formatVideoPrompt_includesExamplesAndEnforcesMarkdownBlocks() {
         val prompt = PromptTemplates.formatVideoPrompt("Güneş Enerjisi")
         assertTrue(prompt.contains("Güneş Enerjisi"))
+        assertTrue(prompt.contains("ZORUNLU KOD BLOĞU KURALI"))
         assertTrue(prompt.contains("Örnek Yapı"))
         assertTrue(prompt.contains("size: 720p"))
         assertTrue(prompt.contains("```md"))
@@ -307,6 +310,93 @@ class ReadAloudLogicTest {
             customTemplate = "Konu={KONU} için 3 slayt üret."
         )
         assertEquals("Konu=Kuantum için 3 slayt üret.", custom)
+    }
+
+    @Test
+    fun markdownVideoParser_recoversUnfencedMarkdownAndOuterScriptFence() {
+        val wrappedAndUnfencedByAi = """
+            ```markdown
+            ---
+            size: 1080p
+            theme: emerald
+            transition: slide 0.5
+            ---
+
+            # İlk Sahne Başlığı
+            * Birinci madde
+            * İkinci madde
+
+            Bu sahnenin seslendirme metni yalnızca konuşma cümlesi olmalıdır.
+
+            ---
+
+            ```md
+            # İkinci Sahne
+            ```
+
+            İkinci sahnenin konuşma metni.
+            ```
+        """.trimIndent()
+
+        val parsed = MarkdownVideoParser.parse(wrappedAndUnfencedByAi)
+        assertEquals(VideoResolution.FULL_HD_1080P, parsed.resolution)
+        assertEquals(VideoTheme.EMERALD.id, parsed.themeName)
+        assertEquals(VideoTransitionType.SLIDE, parsed.transitionType)
+        assertEquals(0.5f, parsed.transitionDurationSec, 0.01f)
+        assertEquals(2, parsed.slides.size)
+
+        val slide0 = parsed.slides[0]
+        assertTrue(slide0.visualLines[0] is MarkdownVisualLine.Heading)
+        assertEquals(2, slide0.visualLines.count { it is MarkdownVisualLine.Bullet })
+        val speech0 = slide0.spokenSegments.filterIsInstance<SsmlSegment.Speech>().joinToString(" ") { it.text }
+        assertTrue(speech0.contains("seslendirme metni"))
+        assertFalse(speech0.contains("Birinci madde"))
+    }
+
+    @Test
+    fun markdownVideoParser_applyStyleToScriptAndDefaultsSync() {
+        val plainBodyOnly = """
+            ```md
+            # Başlık
+            ```
+
+            Kısa anlatım.
+        """.trimIndent()
+
+        val style = VideoStyleDefaults(
+            resolution = VideoResolution.PORTRAIT_720,
+            transitionType = VideoTransitionType.FADE,
+            transitionDurationSec = 0.7f,
+            defaultFontSizeSp = 38f,
+            theme = VideoTheme.GOLD,
+            showCounter = false,
+            showProgressBar = false
+        )
+
+        // Parsing without frontmatter picks up defaults
+        val parsedWithDefaults = MarkdownVideoParser.parse(plainBodyOnly, style)
+        assertEquals(VideoResolution.PORTRAIT_720, parsedWithDefaults.resolution)
+        assertEquals(VideoTransitionType.FADE, parsedWithDefaults.transitionType)
+        assertEquals(0.7f, parsedWithDefaults.transitionDurationSec, 0.01f)
+        assertEquals(38f, parsedWithDefaults.defaultFontSizeSp, 0.01f)
+        assertEquals(VideoTheme.GOLD.id, parsedWithDefaults.themeName)
+        assertFalse(parsedWithDefaults.showCounter)
+        assertFalse(parsedWithDefaults.showProgressBar)
+
+        // Applying style writes updated frontmatter while keeping slide body intact
+        val updatedScript = MarkdownVideoParser.applyStyleToScript(plainBodyOnly, style)
+        assertTrue(updatedScript.contains("theme: gold"))
+        assertTrue(updatedScript.contains("transition: fade 0.7"))
+        assertTrue(updatedScript.contains("size: portrait"))
+        assertTrue(updatedScript.contains("counter: false"))
+        assertTrue(updatedScript.contains("progress: false"))
+
+        val reparsed = MarkdownVideoParser.parse(updatedScript)
+        assertEquals(VideoTheme.GOLD.id, reparsed.themeName)
+        assertEquals(VideoTransitionType.FADE, reparsed.transitionType)
+        assertEquals(VideoResolution.PORTRAIT_720, reparsed.resolution)
+        assertEquals(1, reparsed.slides.size)
+        assertEquals(listOf(MarkdownVisualLine.Heading(1, "Başlık")), reparsed.slides[0].visualLines)
     }
 
     @Test

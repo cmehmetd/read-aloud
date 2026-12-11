@@ -117,6 +117,16 @@
     <string name="label_video_load_file">Dosya Yükle</string>
     <string name="label_video_preview_slides">Sahne Önizleme</string>
     <string name="label_video_scene_count">%1$d Sahne</string>
+    <string name="label_video_customize">Görünüm</string>
+    <string name="label_video_style_title">Video Görünümü ve Efektler</string>
+    <string name="label_video_theme">Tema</string>
+    <string name="label_video_transition">Geçiş Efekti</string>
+    <string name="label_video_transition_duration">Geçiş Süresi</string>
+    <string name="label_video_resolution">Çözünürlük</string>
+    <string name="label_video_font_size">Yazı Boyutu</string>
+    <string name="label_video_slide_elements">Sahne Öğeleri</string>
+    <string name="label_video_show_counter">Sahne sayacını göster (1 / N)</string>
+    <string name="label_video_show_progress">Alt ilerleme çubuğunu göster</string>
     <string name="notif_channel_export_name">Medya Dışa Aktarma</string>
     <string name="notif_channel_export_desc">Ses ve video dosyalarının arka planda oluşturulma durumu</string>
     <string name="notif_export_title">Read Aloud — Dışa Aktarılıyor</string>

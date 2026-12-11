@@ -22,6 +22,10 @@ import com.example.data.DocumentParser
 import com.example.data.SettingsRepository
 import com.example.data.UnsupportedFileException
 import com.example.video.MarkdownVideoParser
+import com.example.video.VideoResolution
+import com.example.video.VideoStyleDefaults
+import com.example.video.VideoTheme
+import com.example.video.VideoTransitionType
 import com.example.model.AppSettings
 import com.example.model.AppTab
 import com.example.model.AudioFormat
@@ -152,10 +156,49 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(videoMarkdownScript = script, activeVideoSlideIndex = null) }
     }
 
+    private fun currentStyleDefaults(settings: AppSettings = _uiState.value.settings): VideoStyleDefaults {
+        return VideoStyleDefaults(
+            resolution = VideoResolution.fromKey(settings.videoResolutionKey),
+            transitionType = VideoTransitionType.fromKey(settings.videoTransitionKey),
+            transitionDurationSec = settings.videoTransitionDurationSec,
+            defaultFontSizeSp = settings.videoFontSizeSp,
+            theme = VideoTheme.fromKey(settings.videoThemeId),
+            showCounter = settings.videoShowCounter,
+            showProgressBar = settings.videoShowProgressBar
+        )
+    }
+
+    fun updateVideoStyle(style: VideoStyleDefaults) {
+        viewModelScope.launch {
+            settingsRepository.setVideoStyle(
+                themeId = style.theme.id,
+                transitionKey = style.transitionType.key,
+                transitionDurationSec = style.transitionDurationSec,
+                resolutionKey = style.resolution.key,
+                fontSizeSp = style.defaultFontSizeSp,
+                showCounter = style.showCounter,
+                showProgressBar = style.showProgressBar
+            )
+        }
+        _uiState.update { state ->
+            val currentScript = state.videoMarkdownScript
+            val updatedScript = if (currentScript.isNotBlank()) {
+                MarkdownVideoParser.applyStyleToScript(currentScript, style)
+            } else {
+                currentScript
+            }
+            state.copy(videoMarkdownScript = updatedScript)
+        }
+    }
+
     fun loadSampleVideoScript() {
+        val styledSample = MarkdownVideoParser.applyStyleToScript(
+            MarkdownVideoParser.SAMPLE_SCRIPT,
+            currentStyleDefaults()
+        )
         _uiState.update {
             it.copy(
-                videoMarkdownScript = MarkdownVideoParser.SAMPLE_SCRIPT,
+                videoMarkdownScript = styledSample,
                 activeVideoSlideIndex = 0
             )
         }
@@ -379,7 +422,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
             return
         }
-        val parsed = MarkdownVideoParser.parse(rawScript)
+        val parsed = MarkdownVideoParser.parse(rawScript, currentStyleDefaults(state.settings))
         if (parsed.slides.isEmpty()) {
             _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
             return
@@ -459,7 +502,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
             return
         }
-        val parsed = MarkdownVideoParser.parse(rawScript)
+        val parsed = MarkdownVideoParser.parse(rawScript, currentStyleDefaults(state.settings))
         if (parsed.slides.isEmpty()) {
             _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
             return

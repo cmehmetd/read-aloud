@@ -34,6 +34,13 @@ class SettingsRepository(private val context: Context) {
         val CUSTOM_TEXT_PROMPT = stringPreferencesKey("custom_text_prompt")
         val CUSTOM_PODCAST_PROMPT = stringPreferencesKey("custom_podcast_prompt")
         val CUSTOM_VIDEO_PROMPT = stringPreferencesKey("custom_video_prompt")
+        val VIDEO_THEME_ID = stringPreferencesKey("video_theme_id")
+        val VIDEO_TRANSITION_KEY = stringPreferencesKey("video_transition_key")
+        val VIDEO_TRANSITION_DURATION = floatPreferencesKey("video_transition_duration")
+        val VIDEO_RESOLUTION_KEY = stringPreferencesKey("video_resolution_key")
+        val VIDEO_FONT_SIZE = floatPreferencesKey("video_font_size")
+        val VIDEO_SHOW_COUNTER = booleanPreferencesKey("video_show_counter")
+        val VIDEO_SHOW_PROGRESS = booleanPreferencesKey("video_show_progress")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -58,7 +65,14 @@ class SettingsRepository(private val context: Context) {
             guestVoiceName = prefs[Keys.GUEST_VOICE],
             customTextPrompt = prefs[Keys.CUSTOM_TEXT_PROMPT],
             customPodcastPrompt = prefs[Keys.CUSTOM_PODCAST_PROMPT],
-            customVideoPrompt = prefs[Keys.CUSTOM_VIDEO_PROMPT]
+            customVideoPrompt = prefs[Keys.CUSTOM_VIDEO_PROMPT],
+            videoThemeId = prefs[Keys.VIDEO_THEME_ID] ?: "midnight",
+            videoTransitionKey = prefs[Keys.VIDEO_TRANSITION_KEY] ?: "crossfade",
+            videoTransitionDurationSec = (prefs[Keys.VIDEO_TRANSITION_DURATION] ?: 0.4f).coerceIn(0.1f, 2.0f),
+            videoResolutionKey = prefs[Keys.VIDEO_RESOLUTION_KEY] ?: "720p",
+            videoFontSizeSp = (prefs[Keys.VIDEO_FONT_SIZE] ?: 32f).coerceIn(18f, 56f),
+            videoShowCounter = prefs[Keys.VIDEO_SHOW_COUNTER] ?: true,
+            videoShowProgressBar = prefs[Keys.VIDEO_SHOW_PROGRESS] ?: true
         )
     }
 
@@ -129,6 +143,26 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit {
             if (prompt.isNullOrBlank()) it.remove(Keys.CUSTOM_VIDEO_PROMPT)
             else it[Keys.CUSTOM_VIDEO_PROMPT] = prompt
+        }
+    }
+
+    suspend fun setVideoStyle(
+        themeId: String,
+        transitionKey: String,
+        transitionDurationSec: Float,
+        resolutionKey: String,
+        fontSizeSp: Float,
+        showCounter: Boolean,
+        showProgressBar: Boolean
+    ) {
+        context.dataStore.edit {
+            it[Keys.VIDEO_THEME_ID] = themeId
+            it[Keys.VIDEO_TRANSITION_KEY] = transitionKey
+            it[Keys.VIDEO_TRANSITION_DURATION] = transitionDurationSec.coerceIn(0.1f, 2.0f)
+            it[Keys.VIDEO_RESOLUTION_KEY] = resolutionKey
+            it[Keys.VIDEO_FONT_SIZE] = fontSizeSp.coerceIn(18f, 56f)
+            it[Keys.VIDEO_SHOW_COUNTER] = showCounter
+            it[Keys.VIDEO_SHOW_PROGRESS] = showProgressBar
         }
     }
 

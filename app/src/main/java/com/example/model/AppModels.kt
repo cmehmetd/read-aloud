@@ -41,7 +41,14 @@ data class AppSettings(
     val guestVoiceName: String? = null,
     val customTextPrompt: String? = null,
     val customPodcastPrompt: String? = null,
-    val customVideoPrompt: String? = null
+    val customVideoPrompt: String? = null,
+    val videoThemeId: String = "midnight",
+    val videoTransitionKey: String = "crossfade",
+    val videoTransitionDurationSec: Float = 0.4f,
+    val videoResolutionKey: String = "720p",
+    val videoFontSizeSp: Float = 32f,
+    val videoShowCounter: Boolean = true,
+    val videoShowProgressBar: Boolean = true
 )
 
 data class PodcastTurn(

@@ -104,21 +104,23 @@ object SlideCanvasRenderer {
             accentBarPaint
         )
 
-        // Slide counter badge top-right
+        // Slide counter badge top-right (optional)
         val totalSlides = script.slides.size.coerceAtLeast(1)
-        val badgeText = "${slide.index + 1} / $totalSlides"
-        val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.mutedColor
-            textSize = minOf(width, height) * 0.026f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
+        if (script.showCounter) {
+            val badgeText = "${slide.index + 1} / $totalSlides"
+            val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = palette.mutedColor
+                textSize = minOf(width, height) * 0.026f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.RIGHT
+            }
+            canvas.drawText(
+                badgeText,
+                cardRect.right - width * 0.05f,
+                innerPadTop + badgePaint.textSize * 0.85f,
+                badgePaint
+            )
         }
-        canvas.drawText(
-            badgeText,
-            cardRect.right - width * 0.05f,
-            innerPadTop + badgePaint.textSize * 0.85f,
-            badgePaint
-        )
 
         // Content measurement & auto-scaling so long slides always fit cleanly
         val contentLeft = innerPadX
@@ -201,30 +203,32 @@ object SlideCanvasRenderer {
             drawY += block.layout.height
         }
 
-        // Bottom slide progress bar
-        val progressTrackTop = height - bottomPad * 0.55f
-        val progressTrackHeight = maxOf(4f, height * 0.008f)
-        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.cardStroke
+        // Bottom slide progress bar (optional)
+        if (script.showProgressBar) {
+            val progressTrackTop = height - bottomPad * 0.55f
+            val progressTrackHeight = maxOf(4f, height * 0.008f)
+            val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = palette.cardStroke
+            }
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = palette.accentColor
+            }
+            val trackRect = RectF(
+                outerPad,
+                progressTrackTop,
+                width - outerPad,
+                progressTrackTop + progressTrackHeight
+            )
+            canvas.drawRoundRect(trackRect, progressTrackHeight / 2f, progressTrackHeight / 2f, trackPaint)
+            val progressFraction = ((slide.index + 1).toFloat() / totalSlides.toFloat()).coerceIn(0f, 1f)
+            val fillRect = RectF(
+                outerPad,
+                progressTrackTop,
+                outerPad + (trackRect.width() * progressFraction),
+                progressTrackTop + progressTrackHeight
+            )
+            canvas.drawRoundRect(fillRect, progressTrackHeight / 2f, progressTrackHeight / 2f, fillPaint)
         }
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.accentColor
-        }
-        val trackRect = RectF(
-            outerPad,
-            progressTrackTop,
-            width - outerPad,
-            progressTrackTop + progressTrackHeight
-        )
-        canvas.drawRoundRect(trackRect, progressTrackHeight / 2f, progressTrackHeight / 2f, trackPaint)
-        val progressFraction = ((slide.index + 1).toFloat() / totalSlides.toFloat()).coerceIn(0f, 1f)
-        val fillRect = RectF(
-            outerPad,
-            progressTrackTop,
-            outerPad + (trackRect.width() * progressFraction),
-            progressTrackTop + progressTrackHeight
-        )
-        canvas.drawRoundRect(fillRect, progressTrackHeight / 2f, progressTrackHeight / 2f, fillPaint)
     }
 
     fun renderTransitionFrame(
@@ -428,8 +432,8 @@ object SlideCanvasRenderer {
             }
         }
 
-        return when (themeName) {
-            "light", "açık" -> SlidePalette(
+        return when (VideoTheme.fromKey(themeName)) {
+            VideoTheme.LIGHT -> SlidePalette(
                 bgTop = Color.parseColor("#F8FAFC"),
                 bgBottom = Color.parseColor("#E2E8F0"),
                 cardColor = Color.parseColor("#FFFFFF"),
@@ -440,7 +444,62 @@ object SlideCanvasRenderer {
                 mutedColor = Color.parseColor("#64748B")
             )
 
-            else -> SlidePalette(
+            VideoTheme.GOLD -> SlidePalette(
+                bgTop = Color.parseColor("#0B0906"),
+                bgBottom = Color.parseColor("#1D160B"),
+                cardColor = Color.parseColor("#1A140C"),
+                cardStroke = Color.parseColor("#47351B"),
+                titleColor = Color.parseColor("#FEF3C7"),
+                bodyColor = Color.parseColor("#FDE68A"),
+                accentColor = Color.parseColor("#F59E0B"),
+                mutedColor = Color.parseColor("#D97706")
+            )
+
+            VideoTheme.EMERALD -> SlidePalette(
+                bgTop = Color.parseColor("#03150F"),
+                bgBottom = Color.parseColor("#08291F"),
+                cardColor = Color.parseColor("#0C241C"),
+                cardStroke = Color.parseColor("#1B4D3E"),
+                titleColor = Color.parseColor("#ECFDF5"),
+                bodyColor = Color.parseColor("#D1FAE5"),
+                accentColor = Color.parseColor("#10B981"),
+                mutedColor = Color.parseColor("#6EE7B7")
+            )
+
+            VideoTheme.CRIMSON -> SlidePalette(
+                bgTop = Color.parseColor("#15070B"),
+                bgBottom = Color.parseColor("#2A0C15"),
+                cardColor = Color.parseColor("#230D14"),
+                cardStroke = Color.parseColor("#571B2C"),
+                titleColor = Color.parseColor("#FFF1F2"),
+                bodyColor = Color.parseColor("#FFE4E6"),
+                accentColor = Color.parseColor("#FB7185"),
+                mutedColor = Color.parseColor("#FDA4AF")
+            )
+
+            VideoTheme.PURPLE -> SlidePalette(
+                bgTop = Color.parseColor("#0E061D"),
+                bgBottom = Color.parseColor("#1E0E3B"),
+                cardColor = Color.parseColor("#1A1032"),
+                cardStroke = Color.parseColor("#3E2573"),
+                titleColor = Color.parseColor("#FAF5FF"),
+                bodyColor = Color.parseColor("#E9D5FF"),
+                accentColor = Color.parseColor("#A855F7"),
+                mutedColor = Color.parseColor("#C084FC")
+            )
+
+            VideoTheme.SEPIA -> SlidePalette(
+                bgTop = Color.parseColor("#FAF3E8"),
+                bgBottom = Color.parseColor("#EFE2CE"),
+                cardColor = Color.parseColor("#FFFBF5"),
+                cardStroke = Color.parseColor("#D9C5A7"),
+                titleColor = Color.parseColor("#2E1F0F"),
+                bodyColor = Color.parseColor("#4A3520"),
+                accentColor = Color.parseColor("#B45309"),
+                mutedColor = Color.parseColor("#856648")
+            )
+
+            VideoTheme.MIDNIGHT -> SlidePalette(
                 bgTop = Color.parseColor("#070B14"),
                 bgBottom = Color.parseColor("#111827"),
                 cardColor = Color.parseColor("#161F30"),

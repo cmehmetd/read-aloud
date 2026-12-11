@@ -266,6 +266,7 @@ fun ReadAloudApp(
                                     arrayOf("text/*", "application/octet-stream")
                                 )
                             },
+                            onUpdateVideoStyle = viewModel::updateVideoStyle,
                             onSelectVoice = viewModel::setSelectedVoice,
                             onPreviewVoice = viewModel::previewVoice,
                             onStopPreview = viewModel::stopVoicePreview,
