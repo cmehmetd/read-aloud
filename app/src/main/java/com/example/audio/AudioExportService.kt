@@ -137,7 +137,7 @@ class AudioExportService : Service() {
                 }
 
                 is BackgroundExportJob.VideoJob -> {
-                    val savedResult = com.example.video.MarkdownVideoExporter.exportMarkdownVideo(
+                    val savedResult = com.example.video.HtmlVideoExporter.exportHtmlVideo(
                         context = applicationContext,
                         ttsManager = ttsManager,
                         script = job.script,

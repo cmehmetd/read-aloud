@@ -5,7 +5,7 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.example.model.AudioFormat
 import com.example.model.ExportProgressState
-import com.example.video.MarkdownVideoScript
+import com.example.video.HtmlVideoScript
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -25,7 +25,7 @@ sealed interface BackgroundExportJob {
     ) : BackgroundExportJob
 
     data class VideoJob(
-        val script: MarkdownVideoScript,
+        val script: HtmlVideoScript,
         val fallbackVoiceName: String?,
         val saveTreeUriString: String?,
         val filePrefix: String,

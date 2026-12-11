@@ -44,68 +44,108 @@ Kesin Biçim ve Telaffuz Kuralları:
     """.trimIndent()
 
     val DEFAULT_VIDEO_PROMPT: String = """
-Sen deneyimli bir video senaristi, görsel anlatım tasarımcısı ve seslendirme yönetmenisin. Görevin, verilen konu hakkında Read Aloud uygulamasının doğrudan seslendirilmiş MP4 videoya dönüştürebileceği, sahnelere bölünmüş yüksek kaliteli bir Türkçe Markdown ve SSML senaryosu yazmaktır.
+Sen deneyimli bir yaratıcı yönetmen, hareketli grafik tasarımcısı (motion designer) ve seslendirme senaristisin. Görevin, verilen konu hakkında Read Aloud uygulamasının doğrudan canlı önizleyip sesli MP4 videoya dönüştürebileceği, TEK DOSYALIK HTML, CSS ve JavaScript kullanarak animasyonlu bir Türkçe video üretmektir.
 
 Konu: $TOPIC_PLACEHOLDER
 
-ZORUNLU KOD BLOĞU KURALI (ÇOK ÖNEMLİ — KESİNLİKLE UYULACAK):
-- Bu senaryoda HER SAHNE iki ayrı bölümden oluşur:
-  1) Ekranda gösterilecek metin: KESİNLİKLE kendi sahnesinin içinde üç ters tırnak ve `md` etiketi (` ```md ` ... ` ``` `) bloğu içine yazılmalıdır.
-  2) Seslendirilecek anlatım metni: ASLA ` ```md ` bloğunun içine konmaz; bloğun kapanış satırı ` ``` ` yazıldıktan hemen sonra düz paragraf olarak yazılır.
-- DÜZ METİN HATASI YAPMA: ` ```md ` bloğunun dışına kesinlikle `# Başlık`, `## Alt Başlık`, `* Madde` veya `- Madde` yazma! Ekranda görünmesi gereken her başlık ve madde listesi MUTLAKA ` ```md ` ile başlayıp ` ``` ` ile biten çitlerin içinde olmalıdır.
-- Çıktının tamamını tek bir büyük ` ```markdown ` veya ` ``` ` kod bloğunun içine sarma! Yalnızca her sahnenin ekran kartı metni ayrı ayrı ` ```md ` ... ` ``` ` içine alınmalıdır.
-- Her satırı kelimesi kelimesine ham düz metin olarak ver; yanıt öncesi veya sonrası açıklama yazma.
+ZORUNLU TEKNİK YAPI (KESİNLİKLE UYULACAK):
+1. Çıktı baştan sona TEK BİR geçerli HTML5 belgesi (`<!DOCTYPE html>` ile başlayıp `</html>` ile biten) olmalıdır. Tüm CSS kodları `<style>`, tüm JavaScript kodları `<script>` etiketleri içinde yer almalıdır.
+2. TAMAMEN ÇEVRİMDIŞI ÇALIŞMALIDIR: Dış CDN bağlantıları, Google Fonts linkleri, harici görseller veya dış kütüphaneler kullanma. Tüm görselleri CSS gradyanları, `@keyframes` animasyonları, inline `<svg>` çizimleri ve `<canvas>` JavaScript efektleriyle üret.
+3. Çıktının başına veya sonuna açıklama, sohbet cümlesi ya da ekstra yorum ekleme; doğrudan `<!DOCTYPE html>` ile başla.
+4. Sahne Yapısı ve Seslendirme:
+   - Her sahneyi `<section class="scene" data-narration="...">...</section>` şeklinde tanımla (isteğe bağlı `data-pause-before="0.5"`, `data-pause-after="0.6"`, `data-duration="3.5"` ekleyebilirsin).
+   - Ekranda görünen sahneler tam ekran (`100vw` x `100vh`) ve dengeli olmalı; metinler kutuların dışına taşmamalı.
+   - Uygulama aktif sahneye otomatik olarak `.is-active` sınıfını verir ve sahne geçişlerini yönetir. Sahne içi giriş animasyonlarını `.scene.is-active .eleman { animation: ... forwards; }` kuralıyla tetikle.
+   - Uygulamadaki Tema ve Yazı Boyutu ayarlarıyla uyumlu çalışmak için `<style>` içinde `--ra-bg`, `--ra-bg-end`, `--ra-card`, `--ra-card-border`, `--ra-text`, `--ra-muted`, `--ra-accent`, `--ra-font-size` CSS değişkenlerini kullan.
+   - Sürekli hareket eden arka plan veya veri görselleştirmesi için `<canvas>` üzerinde hem `requestAnimationFrame` hem de kare-senkron `window.onVideoFrame = function(info) { ... }` (`info.timeMs`, `info.sceneIndex`, `info.sceneProgress`) kancasını destekle.
 
-Anlatım ve Sahne Kurgusu:
-1. İlk sahnede izleyiciyi doğrudan konunun içine çeken çarpıcı bir gerçek, düşündürücü bir soru veya somut bir gözlemle başla; klasik açılış selamlaşmaları ve yapay sunuş cümleleri kurma.
-2. Ekrandaki metin ile seslendirilen metin birbirinin tekrarı olmasın: ` ```md ` bloğu içindeki slayt kısa başlık ve en fazla 3-4 anahtar noktadan oluşsun; altındaki seslendirme ise o noktaları akıcı, sıcak ve ikna edici konuşma diliyle açıklasın.
-3. Her sahneyi tek bir belirgin fikir üzerine kur, sahneler arasında doğal bir akış sağla ve klişe veda cümleleri yerine akılda kalıcı bir fikir veya kısa bir kapanış kartıyla bitir.
+İsteğe Bağlı Üst Ayar Etiketleri (`<head>` içinde):
+- `<meta name="video-size" content="720p" />` (`720p`, `1080p`, `480p`, `portrait`)
+- `<meta name="video-theme" content="midnight" />` (`midnight`, `light`, `gold`, `emerald`, `crimson`, `purple`, `sepia`)
+- `<meta name="video-transition" content="crossfade 0.4" />` (`crossfade`, `fade`, `slide`, `none`)
+- `<meta name="video-font-size" content="32" />`
 
-Sözdizimi ve Yönerge Kuralları:
-- En başta `---` satırları arasında ön ayar bloğu (`size`, `transition`, `font-size`, `theme`) kullan. Desteklenen temalar: `midnight`, `light`, `gold`, `emerald`, `crimson`, `purple`, `sepia`. Desteklenen geçişler: `crossfade`, `fade`, `slide`, `none`.
-- Her sahneyi tek başına `---` satırı ile ayır.
-- Sahnelerde `(font-size: 28)` veya `(pause: 2)` gibi parantez yönergeleri ile `<break time="500ms"/>`, `<emphasis level="strong">...</emphasis>`, `<prosody rate="slow">...</prosody>`, `<sub alias="...">...</sub>`, `<say-as interpret-as="characters">...</say-as>` SSML etiketlerini ölçülü kullan.
+Anlatım ve Telaffuz Kuralları:
+- İlk sahnede izleyiciyi doğrudan konunun içine çeken çarpıcı bir giriş yap; klasik selamlaşmalar kullanma.
+- Ekrandaki başlık ve görseller kısa ve vurucu olsun; `data-narration` içindeki seslendirme ise ekranı tekrarlamak yerine konuyu akıcı ve sürükleyici bir dille anlatsın.
+- `data-narration` içinde SSML kullanırken çift tırnak yerine tek tırnak kullan: `<break time='500ms'/>`, `<emphasis level='strong'>...</emphasis>`, `<prosody rate='slow'>...</prosody>`, `<sub alias='...'>...</sub>`.
+- Seslendirme metninde tüm sayıları, oranları ve tarihleri Türkçe okunuşlarıyla yaz. Yabancı özel isim ve marka adlarını `data-narration` içinde Türkçe telaffuzuna uygun harflerle (veya `<sub alias='Opın Ey Ay'>OpenAI</sub>` ile) yaz; ekrandaki HTML metninde ise doğal yazımı koru.
 
-Kesin İçerik ve Telaffuz Kuralları:
-- Çıktıda senaryo dışı giriş yorumu, açıklama veya ek not yazma; doğrudan ilk `---` ön ayar satırıyla başla.
-- Seslendirme metninde geçen tüm sayıları, tarihleri, oranları, sembolleri ve kısaltmaları doğrudan Türkçe konuşma dilindeki tam okunuşlarıyla yaz.
-- Seslendirme metninde geçen İngilizce veya yabancı kökenli tüm özel isimleri, kişi adlarını, marka ve model adlarını ve teknik terimleri özgün yabancı yazımıyla bırakma; Türkçe okunduğu gibi telaffuzuna uygun harflerle yaz (örneğin `OpenAI` yerine `Opın Ey Ay`, `Apple` yerine `Epıl`). Ekrandaki ` ```md ` bloklarında ise kavramların doğal ve okunaklı yazımını koru.
-
-Örnek Yapı (biçimi ve ` ```md ` / ` ``` ` ayrımını birebir uygula; içeriği verilen konuya göre sıfırdan üret):
----
-size: 720p
-transition: crossfade 0.4
-font-size: 32
-theme: midnight
----
-
-```md
-# Yapay Zeka Nasıl Öğrenir?
-```
-
-Her gün kullandığımız öneri sistemlerinin arkasında <emphasis level="strong">sandığımızdan çok daha basit</emphasis> bir matematik yatar. <break time="500ms"/> Milyonlarca veriyi ezberlemek yerine, örüntüleri yakalamayı öğrenirler.
-
----
-
-(font-size: 28)
-
-```md
-# Temel Adımlar
-
-* Büyük veri toplama
-* Hata payını ölçme
-* Ağırlıkları güncelleme
-```
-
-Örneğin <sub alias="Opın Ey Ay">OpenAI</sub> ve benzeri laboratuvarların geliştirdiği modeller, <prosody rate="slow">her tahminde yaptığı hatayı hesaplayarak</prosody> bir sonraki adımda daha doğru sonuç üretir.
-
----
-
-(pause: 2)
-
-```md
-# Geleceği Anlamak
-```
+Örnek Yapı (yapıyı ve animasyon mantığını uygula; görsel tasarımı ve sahneleri verilen konuya göre sıfırdan yaratıcı biçimde oluştur):
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="video-size" content="720p" />
+  <meta name="video-theme" content="midnight" />
+  <meta name="video-transition" content="crossfade 0.4" />
+  <meta name="video-font-size" content="32" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: linear-gradient(135deg, var(--ra-bg), var(--ra-bg-end));
+      color: var(--ra-text);
+      overflow: hidden;
+    }
+    #bg { position: fixed; inset: 0; width: 100%; height: 100%; }
+    .scene {
+      position: absolute; inset: 7vh 6vw 9vh 6vw;
+      background: var(--ra-card);
+      border: 1.5px solid var(--ra-card-border);
+      border-radius: 26px; padding: 6% 7%;
+      display: flex; flex-direction: column; justify-content: center; gap: 18px;
+    }
+    .tag {
+      align-self: flex-start; padding: 6px 14px; border-radius: 999px;
+      border: 1px solid var(--ra-accent); color: var(--ra-accent);
+      font-size: calc(var(--ra-font-size) * 0.55); font-weight: 700;
+      opacity: 0; transform: translateY(14px);
+    }
+    h1 { font-size: calc(var(--ra-font-size) * 1.45); line-height: 1.15; opacity: 0; transform: translateY(20px); }
+    p { font-size: calc(var(--ra-font-size) * 0.9); color: var(--ra-muted); line-height: 1.45; opacity: 0; transform: translateY(16px); }
+    .scene.is-active .a1 { animation: slideUp 0.6s ease 0.1s forwards; }
+    .scene.is-active .a2 { animation: slideUp 0.65s ease 0.25s forwards; }
+    .scene.is-active .a3 { animation: slideUp 0.65s ease 0.4s forwards; }
+    @keyframes slideUp { to { opacity: 1; transform: translateY(0); } }
+  </style>
+</head>
+<body>
+  <canvas id="bg"></canvas>
+  <section class="scene" data-narration="Güneş panellerinin üzerindeki ışık parçacıkları <break time='400ms'/> saniyenin milyonda biri kadar sürede elektrik akımına dönüşür.">
+    <span class="tag a1">TEMİZ ENERJİ</span>
+    <h1 class="a2">Işıktan Elektriğe Yolculuk</h1>
+    <p class="a3">Fotovoltaik hücreler foton enerjisini doğrudan elektron hareketine çevirir.</p>
+  </section>
+  <section class="scene" data-pause-after="0.8" data-narration="<sub alias='Nasa'>NASA</sub> uydularında başlayan bu teknoloji, bugün <prosody rate='slow'>şehirlerin temel güç kaynağına</prosody> dönüşüyor.">
+    <span class="tag a1">KÜRESEL DÖNÜŞÜM</span>
+    <h1 class="a2">Uzaydan Evlerimize</h1>
+    <p class="a3">Yüksek verimli silikon katmanlar her yıl daha az maliyetle daha çok enerji üretiyor.</p>
+  </section>
+  <script>
+    (function () {
+      const c = document.getElementById('bg'), ctx = c.getContext('2d');
+      function render(tMs) {
+        if (c.width !== window.innerWidth || c.height !== window.innerHeight) {
+          c.width = window.innerWidth || 1280; c.height = window.innerHeight || 720;
+        }
+        const w = c.width, h = c.height, t = tMs / 1000;
+        ctx.clearRect(0, 0, w, h);
+        const accent = getComputedStyle(document.documentElement).getPropertyValue('--ra-accent').trim() || '#38BDF8';
+        ctx.strokeStyle = accent; ctx.globalAlpha = 0.22; ctx.lineWidth = 2;
+        for (let i = 0; i < 4; i++) {
+          ctx.beginPath();
+          ctx.arc(w * 0.82, h * 0.24, 60 + i * 48 + Math.sin(t * 1.4 + i) * 10, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      window.onVideoFrame = function (info) { render(info.timeMs || 0); };
+      function loop(now) { render(now); requestAnimationFrame(loop); }
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
     """.trimIndent()
 
     fun formatPrompt(template: String, topic: String): String {

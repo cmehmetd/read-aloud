@@ -26,7 +26,7 @@
     <string name="cd_stop_preview">Önizlemeyi durdur</string>
     <string name="cd_tab_voice">Metin ve Podcast Seslendirme</string>
     <string name="cd_tab_document">Dosya Okuma</string>
-    <string name="cd_tab_video">Markdown Video</string>
+    <string name="cd_tab_video">HTML Animasyonlu Video</string>
     <string name="cd_tab_player">Ses ve Video Oynatıcı</string>
     <string name="cd_tab_settings">Ayarlar</string>
     <string name="cd_clear_file">Dosyayı temizle</string>
@@ -47,7 +47,7 @@
     <string name="msg_enter_video_topic_first">Önce bir video konusu girin</string>
     <string name="msg_empty_text">Lütfen önce okunacak bir metin girin</string>
     <string name="msg_empty_podcast">Lütfen önce podcast diyalog metnini yapıştırın</string>
-    <string name="msg_empty_video_script">Lütfen önce bir Markdown video senaryosu girin</string>
+    <string name="msg_empty_video_script">Lütfen önce HTML/CSS/JS video kodunuzu girin</string>
     <string name="msg_saved_successfully">Ses kaydedildi: %1$s</string>
     <string name="msg_save_error">Ses kaydedilemedi: %1$s</string>
     <string name="msg_video_saved_successfully">Video kaydedildi: %1$s</string>
@@ -57,7 +57,7 @@
     <string name="msg_tts_not_ready">Ses motoru henüz hazır değil veya cihazda ses paketi yok</string>
     <string name="msg_folder_updated">Kaydetme konumu güncellendi</string>
     <string name="msg_unsupported_file">Yalnızca .txt ve .pdf dosyaları desteklenmektedir</string>
-    <string name="msg_unsupported_script_file">Yalnızca .md ve .txt senaryo dosyaları desteklenmektedir</string>
+    <string name="msg_unsupported_script_file">Yalnızca .html, .htm, .md ve .txt dosyaları desteklenmektedir</string>
     <string name="msg_track_deleted">Kayıt silindi</string>
     <string name="msg_track_delete_failed">Kayıt silinemedi</string>
     <string name="label_system_default_voice">Varsayılan Sistem Sesi</string>
@@ -111,11 +111,11 @@
     <string name="label_ssml_alias_written">Yazılan kelime veya kısaltma</string>
     <string name="label_ssml_alias_spoken">Seslendirilecek okunuş</string>
     <string name="label_add">Ekle</string>
-    <string name="label_video_title">Markdown Video</string>
-    <string name="label_video_hint">Markdown ve SSML video senaryonuzu yazın veya yapıştırın...\n\nÖrnek:\n---\nsize: 720p\n---\n\n```md\n# Başlık\n* Madde 1\n```\n\nSeslendirilecek anlatım metni.</string>
+    <string name="label_video_title">HTML Animasyonlu Video</string>
+    <string name="label_video_hint">Tek dosya HTML, CSS ve JavaScript video kodunuzu yapıştırın veya yazın...\n\nÖrnek:\n&lt;section class=\"scene\" data-narration=\"Merhaba dünya!\"&gt;\n  &lt;h1&gt;Animasyonlu Başlık&lt;/h1&gt;\n&lt;/section&gt;</string>
     <string name="label_video_sample">Örnek</string>
     <string name="label_video_load_file">Dosya Yükle</string>
-    <string name="label_video_preview_slides">Sahne Önizleme</string>
+    <string name="label_video_preview_slides">Canlı Önizleme</string>
     <string name="label_video_scene_count">%1$d Sahne</string>
     <string name="label_video_customize">Görünüm</string>
     <string name="label_video_style_title">Video Görünümü ve Efektler</string>

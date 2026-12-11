@@ -73,10 +73,13 @@ object DocumentParser {
         val mimeType = resolver.getType(uri)?.lowercase().orEmpty()
         val lowerName = fileName.lowercase()
 
-        val isSupported = lowerName.endsWith(".md") ||
+        val isSupported = lowerName.endsWith(".html") ||
+            lowerName.endsWith(".htm") ||
+            lowerName.endsWith(".md") ||
             lowerName.endsWith(".markdown") ||
             lowerName.endsWith(".txt") ||
-            mimeType.startsWith("text/")
+            mimeType.startsWith("text/") ||
+            mimeType == "application/xhtml+xml"
 
         if (!isSupported) {
             throw UnsupportedFileException()

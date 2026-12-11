@@ -21,7 +21,7 @@ import com.example.audio.SsmlSegment
 import com.example.data.DocumentParser
 import com.example.data.SettingsRepository
 import com.example.data.UnsupportedFileException
-import com.example.video.MarkdownVideoParser
+import com.example.video.HtmlVideoParser
 import com.example.video.VideoResolution
 import com.example.video.VideoStyleDefaults
 import com.example.video.VideoTheme
@@ -183,7 +183,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { state ->
             val currentScript = state.videoMarkdownScript
             val updatedScript = if (currentScript.isNotBlank()) {
-                MarkdownVideoParser.applyStyleToScript(currentScript, style)
+                HtmlVideoParser.applyStyleToScript(currentScript, style)
             } else {
                 currentScript
             }
@@ -192,8 +192,8 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun loadSampleVideoScript() {
-        val styledSample = MarkdownVideoParser.applyStyleToScript(
-            MarkdownVideoParser.SAMPLE_SCRIPT,
+        val styledSample = HtmlVideoParser.applyStyleToScript(
+            HtmlVideoParser.SAMPLE_HTML_SCRIPT,
             currentStyleDefaults()
         )
         _uiState.update {
@@ -422,8 +422,8 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
             return
         }
-        val parsed = MarkdownVideoParser.parse(rawScript, currentStyleDefaults(state.settings))
-        if (parsed.slides.isEmpty()) {
+        val parsed = HtmlVideoParser.parse(rawScript, currentStyleDefaults(state.settings))
+        if (parsed.scenes.isEmpty()) {
             _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
             return
         }
@@ -432,25 +432,25 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         val defaultVoice = ttsManager.resolveVoiceName(parsed.defaultVoice, state.settings.selectedVoiceName)
         val requests = mutableListOf<OfflineTtsManager.TtsTimelineRequest>()
 
-        parsed.slides.forEach { slide ->
-            val slideVoice = ttsManager.resolveVoiceName(slide.voiceOverride, defaultVoice)
-            if (slide.pauseBeforeMs > 0L) {
+        parsed.scenes.forEach { scene ->
+            val sceneVoice = ttsManager.resolveVoiceName(scene.voiceOverride, defaultVoice)
+            if (scene.pauseBeforeMs > 0L) {
                 requests.add(
                     OfflineTtsManager.TtsTimelineRequest(
                         voiceName = null,
-                        pauseMs = slide.pauseBeforeMs,
-                        tag = slide.index
+                        pauseMs = scene.pauseBeforeMs,
+                        tag = scene.index
                     )
                 )
             }
-            for (seg in slide.spokenSegments) {
+            for (seg in scene.spokenSegments) {
                 when (seg) {
                     is SsmlSegment.Pause -> {
                         requests.add(
                             OfflineTtsManager.TtsTimelineRequest(
                                 voiceName = null,
                                 pauseMs = seg.durationMs,
-                                tag = slide.index
+                                tag = scene.index
                             )
                         )
                     }
@@ -458,22 +458,22 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
                     is SsmlSegment.Speech -> {
                         requests.add(
                             OfflineTtsManager.TtsTimelineRequest(
-                                voiceName = ttsManager.resolveVoiceName(seg.voiceName, slideVoice),
+                                voiceName = ttsManager.resolveVoiceName(seg.voiceName, sceneVoice),
                                 text = seg.text,
                                 rate = (state.settings.speechRate * seg.rateMultiplier).coerceIn(0.5f, 2.0f),
                                 pitch = (state.settings.speechPitch * seg.pitchMultiplier).coerceIn(0.5f, 2.0f),
-                                tag = slide.index
+                                tag = scene.index
                             )
                         )
                     }
                 }
             }
-            if (slide.pauseAfterMs > 0L) {
+            if (scene.pauseAfterMs > 0L) {
                 requests.add(
                     OfflineTtsManager.TtsTimelineRequest(
                         voiceName = null,
-                        pauseMs = slide.pauseAfterMs,
-                        tag = slide.index
+                        pauseMs = scene.pauseAfterMs,
+                        tag = scene.index
                     )
                 )
             }
@@ -502,14 +502,14 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
             return
         }
-        val parsed = MarkdownVideoParser.parse(rawScript, currentStyleDefaults(state.settings))
-        if (parsed.slides.isEmpty()) {
+        val parsed = HtmlVideoParser.parse(rawScript, currentStyleDefaults(state.settings))
+        if (parsed.scenes.isEmpty()) {
             _messages.tryEmit(appContext.getString(R.string.msg_empty_video_script))
             return
         }
 
-        val needsTts = parsed.slides.any { slide ->
-            slide.spokenSegments.any { it is SsmlSegment.Speech }
+        val needsTts = parsed.scenes.any { scene ->
+            scene.spokenSegments.any { it is SsmlSegment.Speech }
         }
         if (needsTts && !state.isTtsReady) {
             _messages.tryEmit(appContext.getString(R.string.msg_tts_not_ready))
@@ -522,7 +522,7 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             script = parsed,
             fallbackVoiceName = state.settings.selectedVoiceName,
             saveTreeUriString = state.settings.saveTreeUri,
-            filePrefix = state.videoTopic.ifBlank { "markdown_video" },
+            filePrefix = state.videoTopic.ifBlank { "html_video" },
             speechRate = state.settings.speechRate,
             speechPitch = state.settings.speechPitch
         )

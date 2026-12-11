@@ -263,7 +263,7 @@ fun ReadAloudApp(
                             onLoadSampleClick = viewModel::loadSampleVideoScript,
                             onPickScriptFileClick = {
                                 videoScriptPickerLauncher.launch(
-                                    arrayOf("text/*", "application/octet-stream")
+                                    arrayOf("text/html", "text/plain", "text/*", "application/octet-stream")
                                 )
                             },
                             onUpdateVideoStyle = viewModel::updateVideoStyle,

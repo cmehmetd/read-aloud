@@ -9,6 +9,8 @@ import com.example.audio.PromptTemplates
 import com.example.audio.SsmlParser
 import com.example.audio.SsmlSegment
 import com.example.ui.components.applySsmlInsertion
+import com.example.video.HtmlSceneTiming
+import com.example.video.HtmlVideoParser
 import com.example.video.MarkdownVideoParser
 import com.example.video.MarkdownVisualLine
 import com.example.video.VideoResolution
@@ -293,23 +295,132 @@ class ReadAloudLogicTest {
     }
 
     @Test
-    fun formatVideoPrompt_includesExamplesAndEnforcesMarkdownBlocks() {
+    fun formatVideoPrompt_enforcesSingleFileHtmlCssJsAndSsml() {
         val prompt = PromptTemplates.formatVideoPrompt("Güneş Enerjisi")
         assertTrue(prompt.contains("Güneş Enerjisi"))
-        assertTrue(prompt.contains("ZORUNLU KOD BLOĞU KURALI"))
-        assertTrue(prompt.contains("Örnek Yapı"))
-        assertTrue(prompt.contains("size: 720p"))
-        assertTrue(prompt.contains("```md"))
-        assertTrue(prompt.contains("Markdown"))
+        assertTrue(prompt.contains("<!DOCTYPE html>"))
+        assertTrue(prompt.contains("<style>"))
+        assertTrue(prompt.contains("<script>"))
+        assertTrue(prompt.contains("data-narration"))
+        assertTrue(prompt.contains("onVideoFrame"))
+        assertTrue(prompt.contains("--ra-accent"))
         assertTrue(prompt.contains("SSML"))
         assertTrue(prompt.contains("telaffuzuna"))
         assertFalse(prompt.contains(PromptTemplates.TOPIC_PLACEHOLDER))
 
         val custom = PromptTemplates.formatVideoPrompt(
             topic = "Kuantum",
-            customTemplate = "Konu={KONU} için 3 slayt üret."
+            customTemplate = "Konu={KONU} için animasyonlu HTML üret."
         )
-        assertEquals("Konu=Kuantum için 3 slayt üret.", custom)
+        assertEquals("Konu=Kuantum için animasyonlu HTML üret.", custom)
+    }
+
+    @Test
+    fun htmlVideoParser_unwrapsCodeFenceAndExtractsScenesAndSsml() {
+        val wrappedHtml = """
+            ```html
+            <!DOCTYPE html>
+            <html lang="tr">
+            <head>
+              <meta name="video-size" content="1080p" />
+              <meta name="video-theme" content="emerald" />
+              <meta name="video-transition" content="slide 0.6" />
+              <meta name="video-font-size" content="36" />
+              <style>.scene { color: var(--ra-text); }</style>
+            </head>
+            <body>
+              <section class="scene" id="intro" data-pause-before="0.5" data-narration="Merhaba <break time="400ms"/> dünya!">
+                <h1>Giriş</h1>
+              </section>
+              <section class="scene" data-pause-after="1.2" data-narration="<sub alias='Opın Ey Ay'>OpenAI</sub> ile animasyon &lt;emphasis level='strong'&gt;harika&lt;/emphasis&gt;.">
+                <h2>Detay</h2>
+              </section>
+            </body>
+            </html>
+            ```
+        """.trimIndent()
+
+        val parsed = HtmlVideoParser.parse(wrappedHtml)
+        assertEquals(VideoResolution.FULL_HD_1080P, parsed.resolution)
+        assertEquals(VideoTheme.EMERALD.id, parsed.themeName)
+        assertEquals(VideoTransitionType.SLIDE, parsed.transitionType)
+        assertEquals(0.6f, parsed.transitionDurationSec, 0.01f)
+        assertEquals(36f, parsed.defaultFontSizeSp, 0.01f)
+        assertEquals(2, parsed.scenes.size)
+
+        val scene0 = parsed.scenes[0]
+        assertEquals("intro", scene0.id)
+        assertEquals(500L, scene0.pauseBeforeMs)
+        val speech0 = scene0.spokenSegments.filterIsInstance<SsmlSegment.Speech>().joinToString(" ") { it.text }
+        assertTrue(speech0.contains("Merhaba"))
+        assertTrue(speech0.contains("dünya!"))
+        assertTrue(scene0.spokenSegments.any { it is SsmlSegment.Pause && it.durationMs == 400L })
+
+        val scene1 = parsed.scenes[1]
+        assertEquals(1200L, scene1.pauseAfterMs)
+        val speech1 = scene1.spokenSegments.filterIsInstance<SsmlSegment.Speech>().joinToString(" ") { it.text }
+        assertTrue(speech1.contains("Opın Ey Ay"))
+        assertTrue(speech1.contains("harika"))
+    }
+
+    @Test
+    fun htmlVideoParser_applyStyleToScriptAndBuildRuntimeHtml() {
+        val style = VideoStyleDefaults(
+            resolution = VideoResolution.PORTRAIT_720,
+            transitionType = VideoTransitionType.FADE,
+            transitionDurationSec = 0.7f,
+            defaultFontSizeSp = 40f,
+            theme = VideoTheme.GOLD,
+            showCounter = false,
+            showProgressBar = true
+        )
+        val styled = HtmlVideoParser.applyStyleToScript(HtmlVideoParser.SAMPLE_HTML_SCRIPT, style)
+        val parsed = HtmlVideoParser.parse(styled)
+        assertEquals(VideoResolution.PORTRAIT_720, parsed.resolution)
+        assertEquals(VideoTransitionType.FADE, parsed.transitionType)
+        assertEquals(0.7f, parsed.transitionDurationSec, 0.01f)
+        assertEquals(40f, parsed.defaultFontSizeSp, 0.01f)
+        assertEquals(VideoTheme.GOLD.id, parsed.themeName)
+        assertFalse(parsed.showCounter)
+        assertTrue(parsed.showProgressBar)
+        assertEquals(3, parsed.scenes.size)
+
+        val runtime = HtmlVideoParser.buildRuntimeHtml(
+            script = parsed,
+            sceneTimings = listOf(
+                HtmlSceneTiming(0, 0L, 3000L),
+                HtmlSceneTiming(1, 3000L, 6000L),
+                HtmlSceneTiming(2, 6000L, 9000L)
+            ),
+            width = parsed.resolution.width,
+            height = parsed.resolution.height,
+            exportMode = true
+        )
+        assertTrue(runtime.contains("window.__readAloudSeekTo"))
+        assertTrue(runtime.contains("--ra-accent: #F59E0B"))
+        assertTrue(runtime.contains("EXPORT_MODE = true"))
+    }
+
+    @Test
+    fun htmlVideoParser_convertsLegacyMarkdownScriptCleanly() {
+        val legacyMd = """
+            ---
+            size: 720p
+            theme: crimson
+            ---
+
+            ```md
+            # Eski Biçim
+            ```
+
+            Bu eski senaryo da HTML motorunda çalışır.
+        """.trimIndent()
+
+        val parsed = HtmlVideoParser.parse(legacyMd)
+        assertEquals(VideoTheme.CRIMSON.id, parsed.themeName)
+        assertEquals(1, parsed.scenes.size)
+        assertTrue(parsed.rawHtml.contains("<!DOCTYPE html>"))
+        assertTrue(parsed.rawHtml.contains("Eski Biçim"))
     }
 
     @Test

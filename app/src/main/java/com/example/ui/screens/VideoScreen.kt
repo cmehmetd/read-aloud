@@ -1,9 +1,17 @@
 package com.example.ui.screens
 
-import android.graphics.Bitmap
+import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,8 +58,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,8 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -73,6 +81,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.audio.SsmlParser
@@ -82,12 +91,13 @@ import com.example.ui.components.ExportProgressBanner
 import com.example.ui.components.PlayStopCornerButton
 import com.example.ui.components.SsmlQuickActionBar
 import com.example.ui.components.VoicePickerDialog
-import com.example.video.MarkdownVideoParser
-import com.example.video.SlideCanvasRenderer
+import com.example.video.HtmlSceneTiming
+import com.example.video.HtmlVideoParser
 import com.example.video.VideoResolution
 import com.example.video.VideoStyleDefaults
 import com.example.video.VideoTheme
 import com.example.video.VideoTransitionType
+import java.io.ByteArrayInputStream
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -135,42 +145,53 @@ fun VideoScreen(
     }
 
     val parsedScript = remember(uiState.videoMarkdownScript, styleDefaults) {
-        MarkdownVideoParser.parse(uiState.videoMarkdownScript, styleDefaults)
+        HtmlVideoParser.parse(uiState.videoMarkdownScript, styleDefaults)
     }
     val hasSsml = remember(uiState.videoMarkdownScript) {
         SsmlParser.containsSsml(uiState.videoMarkdownScript)
     }
 
-    val slideCount = parsedScript.slides.size
-    LaunchedEffect(slideCount) {
-        if (slideCount == 0) {
+    val sceneCount = parsedScript.scenes.size
+    LaunchedEffect(sceneCount) {
+        if (sceneCount == 0) {
             manualPreviewIndex = 0
-        } else if (manualPreviewIndex >= slideCount) {
-            manualPreviewIndex = slideCount - 1
+        } else if (manualPreviewIndex >= sceneCount) {
+            manualPreviewIndex = sceneCount - 1
         }
     }
 
     LaunchedEffect(uiState.activeVideoSlideIndex) {
         val activeIdx = uiState.activeVideoSlideIndex
-        if (activeIdx != null && activeIdx in 0 until slideCount) {
+        if (activeIdx != null && activeIdx in 0 until sceneCount) {
             manualPreviewIndex = activeIdx
         }
     }
 
-    val previewBitmap = remember(parsedScript, manualPreviewIndex, showSlidePreview) {
-        if (!showSlidePreview || parsedScript.slides.isEmpty()) {
+    val rawPreviewHtml = remember(parsedScript, showSlidePreview) {
+        if (!showSlidePreview || parsedScript.scenes.isEmpty()) {
             null
         } else {
-            val idx = manualPreviewIndex.coerceIn(0, parsedScript.slides.lastIndex)
-            val previewW = 640
-            val previewH = if (parsedScript.resolution.height > parsedScript.resolution.width) 960 else 360
-            Bitmap.createBitmap(previewW, previewH, Bitmap.Config.ARGB_8888).also { bmp ->
-                SlideCanvasRenderer.renderSlideToBitmap(
-                    script = parsedScript,
-                    slide = parsedScript.slides[idx],
-                    bitmap = bmp
-                )
+            val dummyTimings = parsedScript.scenes.mapIndexed { idx, _ ->
+                HtmlSceneTiming(sceneIndex = idx, startMs = idx * 3500L, endMs = (idx + 1) * 3500L)
             }
+            HtmlVideoParser.buildRuntimeHtml(
+                script = parsedScript,
+                sceneTimings = dummyTimings,
+                width = parsedScript.resolution.width,
+                height = parsedScript.resolution.height,
+                exportMode = false,
+                initialSceneIndex = manualPreviewIndex.coerceIn(0, parsedScript.scenes.lastIndex)
+            )
+        }
+    }
+
+    var previewHtml by remember { mutableStateOf(rawPreviewHtml) }
+    LaunchedEffect(rawPreviewHtml) {
+        if (rawPreviewHtml == null || previewHtml == null) {
+            previewHtml = rawPreviewHtml
+        } else {
+            kotlinx.coroutines.delay(400L)
+            previewHtml = rawPreviewHtml
         }
     }
 
@@ -337,8 +358,8 @@ fun VideoScreen(
             )
             VideoChipAction(
                 icon = Icons.Outlined.Slideshow,
-                label = if (slideCount > 0) {
-                    stringResource(R.string.label_video_scene_count, slideCount)
+                label = if (sceneCount > 0) {
+                    stringResource(R.string.label_video_scene_count, sceneCount)
                 } else {
                     stringResource(R.string.label_video_preview_slides)
                 },
@@ -388,8 +409,9 @@ fun VideoScreen(
             )
         }
 
-        // Live Visual Slide Preview Card (optional toggle)
-        if (showSlidePreview && previewBitmap != null && slideCount > 0) {
+        // Live Interactive Animated HTML/CSS/JS Preview Card (optional toggle)
+        val activePreviewHtml = previewHtml
+        if (showSlidePreview && activePreviewHtml != null && sceneCount > 0) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -400,24 +422,34 @@ fun VideoScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val aspect = if (parsedScript.resolution.height > parsedScript.resolution.width) {
-                    1.15f
+                    9f / 16f
                 } else {
                     16f / 9f
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(175.dp),
+                        .height(190.dp)
+                        .background(MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        bitmap = previewBitmap.asImageBitmap(),
-                        contentDescription = stringResource(R.string.label_video_preview_slides),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .aspectRatio(aspect, matchHeightConstraintsFirst = true)
-                            .fillMaxSize()
-                    )
+                    if (!uiState.exportProgress.isExporting) {
+                        HtmlAnimatedWebViewPreview(
+                            runtimeHtml = activePreviewHtml,
+                            activeSceneIndex = manualPreviewIndex.coerceIn(0, sceneCount - 1),
+                            modifier = Modifier
+                                .aspectRatio(aspect, matchHeightConstraintsFirst = true)
+                                .fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = uiState.exportProgress.statusText.ifBlank {
+                                stringResource(R.string.label_exporting)
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -438,7 +470,7 @@ fun VideoScreen(
                         )
                     }
                     Text(
-                        text = "${manualPreviewIndex + 1} / $slideCount • ${parsedScript.resolution.label}",
+                        text = "${manualPreviewIndex + 1} / $sceneCount • ${parsedScript.resolution.label}",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
@@ -447,9 +479,9 @@ fun VideoScreen(
                     )
                     IconButton(
                         onClick = {
-                            manualPreviewIndex = (manualPreviewIndex + 1).coerceAtMost(slideCount - 1)
+                            manualPreviewIndex = (manualPreviewIndex + 1).coerceAtMost(sceneCount - 1)
                         },
-                        enabled = manualPreviewIndex < slideCount - 1,
+                        enabled = manualPreviewIndex < sceneCount - 1,
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
@@ -956,4 +988,124 @@ private fun VideoChipAction(
         )
     }
 }
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun HtmlAnimatedWebViewPreview(
+    runtimeHtml: String,
+    activeSceneIndex: Int,
+    modifier: Modifier = Modifier
+) {
+    var recoveryKey by remember { mutableIntStateOf(0) }
+    val safeHtml = previewHtmlForSafeLoad(runtimeHtml)
+
+    key(recoveryKey) {
+        val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+        val loadedHtmlRef = remember { arrayOfNulls<String>(1) }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                webViewHolder[0]?.let { wv ->
+                    destroyPreviewWebViewSafely(wv)
+                }
+                webViewHolder[0] = null
+            }
+        }
+
+        AndroidView(
+            modifier = modifier.testTag("video_html_preview_webview"),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    setBackgroundColor(AndroidColor.BLACK)
+                    setLayerType(View.LAYER_TYPE_NONE, null)
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    }
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val url = request?.url?.toString().orEmpty()
+                            val isFavicon = url.endsWith("/favicon.ico", ignoreCase = true)
+                            val allowed = !isFavicon && (
+                                url.startsWith("https://readaloud.local") ||
+                                    url.startsWith("about:") ||
+                                    url.startsWith("data:") ||
+                                    url.startsWith("blob:")
+                                )
+                            return if (allowed) {
+                                null
+                            } else {
+                                WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    204,
+                                    "No Content",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            view?.evaluateJavascript(
+                                "window.__readAloudPreviewScene && window.__readAloudPreviewScene($activeSceneIndex);",
+                                null
+                            )
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?
+                        ): Boolean {
+                            webViewHolder[0]?.let { destroyPreviewWebViewSafely(it) }
+                            webViewHolder[0] = null
+                            recoveryKey++
+                            return true
+                        }
+                    }
+                    loadedHtmlRef[0] = safeHtml
+                    loadDataWithBaseURL("https://readaloud.local/index.html", safeHtml, "text/html", "UTF-8", null)
+                    webViewHolder[0] = this
+                }
+            },
+            update = { wv ->
+                if (loadedHtmlRef[0] != safeHtml) {
+                    loadedHtmlRef[0] = safeHtml
+                    wv.loadDataWithBaseURL("https://readaloud.local/index.html", safeHtml, "text/html", "UTF-8", null)
+                } else {
+                    wv.evaluateJavascript(
+                        "window.__readAloudPreviewScene && window.__readAloudPreviewScene($activeSceneIndex);",
+                        null
+                    )
+                }
+            }
+        )
+    }
+}
+
+private fun previewHtmlForSafeLoad(runtimeHtml: String): String = runtimeHtml
+
+private fun destroyPreviewWebViewSafely(wv: WebView) {
+    try {
+        wv.stopLoading()
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        wv.removeAllViews()
+        wv.destroy()
+    } catch (_: Throwable) {
+    }
+}
+
 

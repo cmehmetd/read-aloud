@@ -38,7 +38,7 @@ import kotlin.coroutines.coroutineContext
 
 object MarkdownVideoExporter {
 
-    private const val VIDEO_FPS = 24
+    internal const val VIDEO_FPS = 24
     private const val SILENT_SLIDE_DEFAULT_MS = 2500L
 
     private data class TimedSlideWindow(
@@ -243,7 +243,7 @@ object MarkdownVideoExporter {
         }
     }
 
-    private fun createConfiguredAvcEncoder(
+    internal fun createConfiguredAvcEncoder(
         width: Int,
         height: Int,
         bitrate: Int
@@ -283,7 +283,7 @@ object MarkdownVideoExporter {
         throw IllegalStateException("Video kodlayıcı başlatılamadı", lastError)
     }
 
-    private class AacPacketReader(file: File) : AutoCloseable {
+    internal class AacPacketReader(file: File) : AutoCloseable {
         private val dis = DataInputStream(BufferedInputStream(FileInputStream(file), 65536))
         private var nextPts: Long? = null
         private var nextPayload: ByteArray? = null
@@ -569,12 +569,12 @@ object MarkdownVideoExporter {
         return windows.lastIndex
     }
 
-    private fun align16(value: Int): Int {
+    internal fun align16(value: Int): Int {
         val rem = value % 16
         return if (rem == 0) value else value + (16 - rem)
     }
 
-    private class EglInputSurface(surface: Surface) {
+    internal class EglInputSurface(surface: Surface) {
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
         private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
         private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -650,7 +650,7 @@ object MarkdownVideoExporter {
         }
     }
 
-    private class GlQuadTextureRenderer {
+    internal class GlQuadTextureRenderer {
         private val vertexData: FloatBuffer
         private val programId: Int
         private val textureId: Int
