@@ -18,12 +18,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -140,7 +140,8 @@ fun VideoScreen(
             defaultFontSizeSp = uiState.settings.videoFontSizeSp,
             theme = VideoTheme.fromKey(uiState.settings.videoThemeId),
             showCounter = uiState.settings.videoShowCounter,
-            showProgressBar = uiState.settings.videoShowProgressBar
+            showProgressBar = uiState.settings.videoShowProgressBar,
+            sceneCount = uiState.settings.videoSceneCount
         )
     }
 
@@ -206,13 +207,19 @@ fun VideoScreen(
     val activeTheme = remember(parsedScript.themeName) {
         VideoTheme.fromKey(parsedScript.themeName)
     }
-    val activeStyleSummary = remember(activeTheme, parsedScript) {
+    val sceneAutoLabel = stringResource(R.string.label_video_scene_auto)
+    val scenePrefLabel = if (uiState.settings.videoSceneCount <= 0) {
+        "$sceneAutoLabel Sahne"
+    } else {
+        stringResource(R.string.label_video_scene_count, uiState.settings.videoSceneCount)
+    }
+    val activeStyleSummary = remember(activeTheme, parsedScript, scenePrefLabel) {
         val transitionText = if (parsedScript.transitionType == VideoTransitionType.NONE) {
             parsedScript.transitionType.label
         } else {
             "${parsedScript.transitionType.label} (${String.format(Locale.US, "%.1f", parsedScript.transitionDurationSec)} sn)"
         }
-        "${activeTheme.label} • $transitionText • ${parsedScript.resolution.label} • ${parsedScript.defaultFontSizeSp.toInt()} sp"
+        "${activeTheme.label} • $transitionText • ${parsedScript.resolution.label} • ${parsedScript.defaultFontSizeSp.toInt()} sp • $scenePrefLabel"
     }
 
     Column(
@@ -429,7 +436,7 @@ fun VideoScreen(
                 } else {
                     16f / 9f
                 }
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(190.dp)
@@ -437,12 +444,16 @@ fun VideoScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     if (!uiState.exportProgress.isExporting) {
+                        val widthIfMaxHeight = maxHeight * aspect
+                        val (previewBoxW, previewBoxH) = if (widthIfMaxHeight <= maxWidth) {
+                            widthIfMaxHeight to maxHeight
+                        } else {
+                            maxWidth to (maxWidth / aspect)
+                        }
                         HtmlAnimatedWebViewPreview(
                             runtimeHtml = activePreviewHtml,
                             activeSceneIndex = manualPreviewIndex.coerceIn(0, sceneCount - 1),
-                            modifier = Modifier
-                                .aspectRatio(aspect, matchHeightConstraintsFirst = true)
-                                .fillMaxSize()
+                            modifier = Modifier.size(width = previewBoxW, height = previewBoxH)
                         )
                     } else {
                         Text(
@@ -627,7 +638,8 @@ fun VideoScreen(
                 defaultFontSizeSp = parsedScript.defaultFontSizeSp,
                 theme = VideoTheme.fromKey(parsedScript.themeName),
                 showCounter = parsedScript.showCounter,
-                showProgressBar = parsedScript.showProgressBar
+                showProgressBar = parsedScript.showProgressBar,
+                sceneCount = uiState.settings.videoSceneCount
             ),
             onApply = { updatedStyle ->
                 onUpdateVideoStyle(updatedStyle)
@@ -652,6 +664,7 @@ private fun VideoStyleCustomizationDialog(
     var fontSizeSp by remember(initialStyle) { mutableFloatStateOf(initialStyle.defaultFontSizeSp) }
     var showCounter by remember(initialStyle) { mutableStateOf(initialStyle.showCounter) }
     var showProgressBar by remember(initialStyle) { mutableStateOf(initialStyle.showProgressBar) }
+    var selectedSceneCount by remember(initialStyle) { mutableIntStateOf(initialStyle.sceneCount) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -808,7 +821,90 @@ private fun VideoStyleCustomizationDialog(
                     }
                 }
 
-                // 5. Font Size Slider
+                // 5. Target Scene Count (for AI Video Prompt)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.label_video_target_scenes),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (selectedSceneCount <= 0) {
+                                stringResource(R.string.label_video_scene_auto)
+                            } else {
+                                stringResource(R.string.label_video_scene_count, selectedSceneCount)
+                            },
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StyleOptionChip(
+                            label = stringResource(R.string.label_video_scene_auto),
+                            selected = selectedSceneCount <= 0,
+                            onClick = { selectedSceneCount = 0 },
+                            testTag = "video_scene_count_auto"
+                        )
+                        listOf(3, 5, 8, 10, 12).forEach { count ->
+                            StyleOptionChip(
+                                label = "$count",
+                                selected = selectedSceneCount == count,
+                                onClick = { selectedSceneCount = count },
+                                testTag = "video_scene_count_$count"
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StyleOptionChip(
+                            label = "−",
+                            selected = false,
+                            onClick = {
+                                selectedSceneCount = when {
+                                    selectedSceneCount <= 2 -> 0
+                                    else -> selectedSceneCount - 1
+                                }
+                            },
+                            testTag = "video_scene_count_minus"
+                        )
+                        Text(
+                            text = if (selectedSceneCount <= 0) {
+                                stringResource(R.string.label_video_scene_auto)
+                            } else {
+                                "$selectedSceneCount"
+                            },
+                            color = MaterialTheme.colorScheme.onBackground,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        StyleOptionChip(
+                            label = "+",
+                            selected = false,
+                            onClick = {
+                                selectedSceneCount = if (selectedSceneCount <= 0) {
+                                    4
+                                } else {
+                                    (selectedSceneCount + 1).coerceAtMost(20)
+                                }
+                            },
+                            testTag = "video_scene_count_plus"
+                        )
+                    }
+                }
+
+                // 6. Font Size Slider
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -841,7 +937,7 @@ private fun VideoStyleCustomizationDialog(
                     )
                 }
 
-                // 6. Slide Overlays (Counter & Progress Bar)
+                // 7. Slide Overlays (Counter & Progress Bar)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = stringResource(R.string.label_video_slide_elements),
@@ -914,7 +1010,8 @@ private fun VideoStyleCustomizationDialog(
                                     defaultFontSizeSp = fontSizeSp.roundToInt().toFloat(),
                                     theme = selectedTheme,
                                     showCounter = showCounter,
-                                    showProgressBar = showProgressBar
+                                    showProgressBar = showProgressBar,
+                                    sceneCount = selectedSceneCount
                                 )
                             )
                         },
@@ -1035,6 +1132,7 @@ private fun HtmlAnimatedWebViewPreview(
                         allowContentAccess = false
                         useWideViewPort = true
                         loadWithOverviewMode = true
+                        textZoom = 100
                         cacheMode = WebSettings.LOAD_NO_CACHE
                         setNeedInitialFocus(false)
                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -1104,9 +1202,11 @@ private fun previewHtmlForSafeLoad(runtimeHtml: String): String = runtimeHtml
 
 private fun destroyPreviewWebViewSafely(wv: WebView) {
     try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+        }
         wv.onPause()
         wv.stopLoading()
-        wv.loadUrl("about:blank")
         (wv.parent as? ViewGroup)?.removeView(wv)
         wv.removeAllViews()
         wv.destroy()

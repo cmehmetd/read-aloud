@@ -175,6 +175,16 @@ object HtmlVideoExporter {
                 }
             )
 
+            // Delete intermediate WAV segment files before spinning up WebView + H.264 encoder to free pagecache/RAM.
+            synthesizedItems.forEach { item ->
+                if (item is OfflineTtsManager.SynthesizedTimelineItem.AudioSegment) {
+                    try {
+                        item.file.delete()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
             // 2. Render HTML+CSS+JS frames via WebView -> H.264 AVC -> pure-Kotlin Mp4BoxMuxer
             encodeWebViewFramesAndMuxToMp4(
                 context = context,
@@ -233,8 +243,8 @@ object HtmlVideoExporter {
     ) {
         val width = MarkdownVideoExporter.align16(script.resolution.width)
         val height = MarkdownVideoExporter.align16(script.resolution.height)
-        // Cap offscreen WebView raster resolution (GLES GL_LINEAR upscales crisply to 720p/1080p)
-        // to halve renderer memory footprint and ~2x HTML frame draw speed.
+        // Cap offscreen WebView raster size at 960x540 (16:9) / 540x960 (9:16) to nearly halve renderer RAM
+        // on low-memory emulators while density-compensated viewport + GL_LINEAR keeps framing exact & crisp.
         val (renderWidth, renderHeight) = when {
             width > height && width >= 1280 -> 960 to 540
             height > width && height >= 1280 -> 540 to 960
@@ -246,13 +256,15 @@ object HtmlVideoExporter {
             else -> 1_600_000
         }
 
+        val deviceDensity = context.resources.displayMetrics.density.coerceAtLeast(1f)
         val runtimeHtml = HtmlVideoParser.buildRuntimeHtml(
             script = script,
             sceneTimings = timings,
             width = renderWidth,
             height = renderHeight,
             exportMode = true,
-            initialSceneIndex = 0
+            initialSceneIndex = 0,
+            deviceDensity = deviceDensity
         )
 
         // Allow any just-unmounted preview WebView renderer teardown to finish cleanly before binding export WebView.

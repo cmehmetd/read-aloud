@@ -3,6 +3,7 @@ package com.example.audio
 object PromptTemplates {
 
     const val TOPIC_PLACEHOLDER = "{KONU}"
+    const val SCENE_COUNT_PLACEHOLDER = "{SAHNE_SAYISI}"
 
     val DEFAULT_TEXT_PROMPT: String = """
 Sen deneyimli bir seslendirme yazarı ve anlatıcısın. Görevin, verilen konu hakkında tek bir konuşmacının metin-okuma motoruyla akıcı ve doğal biçimde seslendireceği etkileyici bir Türkçe anlatım metni yazmaktır.
@@ -47,6 +48,7 @@ Kesin Biçim ve Telaffuz Kuralları:
 Sen ödüllü bir yaratıcı yönetmen, motion designer (hareketli grafik sanatçısı) ve hikaye anlatıcısısın. Görevin, verilen konu hakkında Read Aloud uygulamasının doğrudan canlı oynatıp sesli MP4 videoya dönüştürebileceği, TEK DOSYALIK HTML, CSS ve JavaScript kullanarak sürükleyici ve görsel açıdan çarpıcı bir Türkçe animasyonlu video üretmektir.
 
 Konu: $TOPIC_PLACEHOLDER
+Sahne Sayısı: $SCENE_COUNT_PLACEHOLDER
 
 YARATICI VİZYON VE TASARIM ÖZGÜRLÜĞÜ (POWERPOINT GİBİ YAPMA!):
 - KESİNLİKLE klasik PowerPoint / slayt sunumu yapma! Her sahnede aynı dikdörtgen kutu içine "Başlık + 3 madde işareti" koyan sıkıcı şablonlardan tamamen uzak dur.
@@ -61,6 +63,7 @@ ZORUNLU TEKNİK ARAYÜZ (YALNIZCA BUNLARA UY, TASARIMDA TAMAMEN ÖZGÜRSÜN):
 1. Çıktı `<!DOCTYPE html>` ile başlayıp `</html>` ile biten TEK BİR kendi kendine yeten HTML5 belgesi olmalıdır. Tüm CSS `<style>` içinde, tüm JS `<script>` içinde yer almalıdır. Başında veya sonunda açıklama yazma.
 2. TAMAMEN ÇEVRİMDIŞI ÇALIŞMALIDIR: Dış CDN, Google Fonts linki, harici JS/CSS veya dış resim URL'si kullanma.
 3. Sahne & Seslendirme Etiketleri:
+   - Belirtilen sahne sayısı kuralına birebir uy ($SCENE_COUNT_PLACEHOLDER).
    - Her sahne kapsayıcısını `<section class="scene" data-narration="...">...</section>` şeklinde tanımla (isteğe bağlı `data-pause-before="0.4"`, `data-pause-after="0.6"`, `data-duration="4"` ekleyebilirsin).
    - Aktif sahneye uygulama tarafından otomatik olarak `.is-active` sınıfı verilir. Sahne içi giriş animasyonlarını `.scene.is-active ...` seçicisiyle tetikle.
    - İstersen kullanıcı tema/yazı ayarıyla uyumlu `--ra-bg`, `--ra-accent`, `--ra-text`, `--ra-font-size` CSS değişkenlerini ve `<head>` içinde `<meta name="video-size" content="720p" />`, `<meta name="video-transition" content="crossfade 0.4" />` etiketlerini kullanabilir; istersen de konuya özel kendi sinematik renk dünyanı kurabilirsin.
@@ -131,8 +134,24 @@ Minimum Teknik İskelet (tasarımı kopyalama, bu yalnızca teknik kancaların n
         return formatPrompt(template, topic)
     }
 
-    fun formatVideoPrompt(topic: String, customTemplate: String? = null): String {
+    fun formatVideoPrompt(
+        topic: String,
+        customTemplate: String? = null,
+        sceneCount: Int = 0
+    ): String {
         val template = customTemplate?.takeIf { it.isNotBlank() } ?: DEFAULT_VIDEO_PROMPT
-        return formatPrompt(template, topic)
+        val cleanCount = if (sceneCount <= 0) 0 else sceneCount.coerceIn(2, 20)
+        val sceneRuleText = if (cleanCount > 0) {
+            "Tam olarak $cleanCount adet <section class=\"scene\"> sahnesi oluştur (ne eksik ne fazla, toplam $cleanCount sahne)."
+        } else {
+            "Konunun kapsamına uygun akıcı bir sahne sayısı seç (genellikle 4-7 sahne)."
+        }
+
+        val withTopic = formatPrompt(template, topic)
+        return when {
+            withTopic.contains(SCENE_COUNT_PLACEHOLDER) -> withTopic.replace(SCENE_COUNT_PLACEHOLDER, sceneRuleText)
+            cleanCount > 0 -> "$withTopic\n\nSahne Sayısı: $sceneRuleText"
+            else -> withTopic
+        }
     }
 }

@@ -309,11 +309,20 @@ class ReadAloudLogicTest {
         assertTrue(prompt.contains("okunuşuyla"))
         assertFalse(prompt.contains(PromptTemplates.TOPIC_PLACEHOLDER))
 
+        val promptWithScenes = PromptTemplates.formatVideoPrompt(
+            topic = "Güneş Enerjisi",
+            sceneCount = 7
+        )
+        assertTrue(promptWithScenes.contains("Tam olarak 7 adet <section class=\"scene\">"))
+        assertFalse(promptWithScenes.contains(PromptTemplates.SCENE_COUNT_PLACEHOLDER))
+
         val custom = PromptTemplates.formatVideoPrompt(
             topic = "Kuantum",
-            customTemplate = "Konu={KONU} için animasyonlu HTML üret."
+            customTemplate = "Konu={KONU} için animasyonlu HTML üret.",
+            sceneCount = 9
         )
-        assertEquals("Konu=Kuantum için animasyonlu HTML üret.", custom)
+        assertTrue(custom.startsWith("Konu=Kuantum için animasyonlu HTML üret."))
+        assertTrue(custom.contains("Tam olarak 9 adet <section class=\"scene\">"))
     }
 
     @Test
@@ -407,6 +416,43 @@ class ReadAloudLogicTest {
             </head><body><section class="scene" data-narration="Test"></section></body></html>
         """.trimIndent()
         val parsedLandscape = HtmlVideoParser.parse(withExtraViewport)
+        val exportRuntime720 = HtmlVideoParser.buildRuntimeHtml(
+            script = parsedLandscape,
+            sceneTimings = listOf(HtmlSceneTiming(0, 0L, 3000L)),
+            width = 1280,
+            height = 720,
+            exportMode = true,
+            deviceDensity = 2.625f
+        )
+        assertTrue(exportRuntime720.contains("""<meta name="viewport" content="width=1280, height=720, initial-scale=0.380952"""))
+        assertFalse(exportRuntime720.contains("width=device-width"))
+        assertTrue(exportRuntime720.contains("-webkit-text-size-adjust: 100%"))
+        assertTrue(exportRuntime720.contains("ensureViewportFit()"))
+
+        val exportRuntime480 = HtmlVideoParser.buildRuntimeHtml(
+            script = parsedLandscape,
+            sceneTimings = listOf(HtmlSceneTiming(0, 0L, 3000L)),
+            width = 864,
+            height = 480,
+            exportMode = true,
+            deviceDensity = 2.0f
+        )
+        assertTrue(exportRuntime480.contains("""content="width=864, height=480, initial-scale=0.500000"""))
+        assertTrue(exportRuntime480.contains("var TARGET_WIDTH = 864;"))
+        assertTrue(exportRuntime480.contains("var TARGET_HEIGHT = 480;"))
+
+        val exportRuntimePortrait = HtmlVideoParser.buildRuntimeHtml(
+            script = parsedLandscape,
+            sceneTimings = listOf(HtmlSceneTiming(0, 0L, 3000L)),
+            width = 720,
+            height = 1280,
+            exportMode = true,
+            deviceDensity = 3.0f
+        )
+        assertTrue(exportRuntimePortrait.contains("""content="width=720, height=1280, initial-scale=0.333333"""))
+        assertTrue(exportRuntimePortrait.contains("var TARGET_WIDTH = 720;"))
+        assertTrue(exportRuntimePortrait.contains("var TARGET_HEIGHT = 1280;"))
+
         val previewRuntime = HtmlVideoParser.buildRuntimeHtml(
             script = parsedLandscape,
             sceneTimings = listOf(HtmlSceneTiming(0, 0L, 3000L)),

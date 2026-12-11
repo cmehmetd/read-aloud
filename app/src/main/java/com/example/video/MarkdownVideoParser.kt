@@ -88,7 +88,8 @@ data class VideoStyleDefaults(
     val defaultFontSizeSp: Float = 32f,
     val theme: VideoTheme = VideoTheme.MIDNIGHT,
     val showCounter: Boolean = true,
-    val showProgressBar: Boolean = true
+    val showProgressBar: Boolean = true,
+    val sceneCount: Int = 0
 )
 
 sealed interface MarkdownVisualLine {

@@ -164,7 +164,8 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
             defaultFontSizeSp = settings.videoFontSizeSp,
             theme = VideoTheme.fromKey(settings.videoThemeId),
             showCounter = settings.videoShowCounter,
-            showProgressBar = settings.videoShowProgressBar
+            showProgressBar = settings.videoShowProgressBar,
+            sceneCount = settings.videoSceneCount
         )
     }
 
@@ -177,7 +178,8 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
                 resolutionKey = style.resolution.key,
                 fontSizeSp = style.defaultFontSizeSp,
                 showCounter = style.showCounter,
-                showProgressBar = style.showProgressBar
+                showProgressBar = style.showProgressBar,
+                sceneCount = style.sceneCount
             )
         }
         _uiState.update { state ->
@@ -403,7 +405,8 @@ class ReadAloudViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val prompt = PromptTemplates.formatVideoPrompt(
             topic = topic,
-            customTemplate = _uiState.value.settings.customVideoPrompt
+            customTemplate = _uiState.value.settings.customVideoPrompt,
+            sceneCount = _uiState.value.settings.videoSceneCount
         )
         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("ReadAloud Video Prompt", prompt))

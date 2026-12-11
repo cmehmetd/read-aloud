@@ -88,7 +88,7 @@ class HtmlWebViewFrameRenderer private constructor(
         wv.setBackgroundColor(Color.BLACK)
         wv.isVerticalScrollBarEnabled = false
         wv.isHorizontalScrollBarEnabled = false
-        wv.setInitialScale(100)
+        wv.setInitialScale(0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
@@ -99,8 +99,9 @@ class HtmlWebViewFrameRenderer private constructor(
             databaseEnabled = false
             allowFileAccess = false
             allowContentAccess = false
-            useWideViewPort = false
-            loadWithOverviewMode = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            textZoom = 100
             cacheMode = WebSettings.LOAD_NO_CACHE
             mediaPlaybackRequiresUserGesture = true
             setNeedInitialFocus(false)
@@ -283,9 +284,11 @@ class HtmlWebViewFrameRenderer private constructor(
         val wv = webView ?: return
         webView = null
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+            }
             wv.onPause()
             wv.stopLoading()
-            wv.loadUrl("about:blank")
             (wv.parent as? ViewGroup)?.removeView(wv)
             wv.removeAllViews()
             wv.destroy()

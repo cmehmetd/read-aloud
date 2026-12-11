@@ -106,7 +106,7 @@ object HtmlVideoParser {
       flex-direction: column;
       justify-content: center;
       gap: 18px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      box-shadow: 0 12px 24px rgba(0, 0, 0, 0.28);
     }
     .badge {
       display: inline-flex;
@@ -204,6 +204,11 @@ object HtmlVideoParser {
     }
     @keyframes grow85 { to { width: 85%; } }
     @keyframes grow95 { to { width: 95%; } }
+    @media (max-aspect-ratio: 1/1) {
+      .scene { padding: 5% 6%; gap: 14px; }
+      .cards { grid-template-columns: 1fr; gap: 12px; }
+      p.lead { max-width: 100%; }
+    }
   </style>
 </head>
 <body>
@@ -428,14 +433,11 @@ object HtmlVideoParser {
         width: Int,
         height: Int,
         exportMode: Boolean,
-        initialSceneIndex: Int = 0
+        initialSceneIndex: Int = 0,
+        deviceDensity: Float = 1f
     ): String {
         val rawBaseHtml = script.rawHtml.ifBlank { SAMPLE_HTML_SCRIPT }
-        val baseHtml = if (!exportMode) {
-            viewportMetaRegex.replace(rawBaseHtml, "")
-        } else {
-            rawBaseHtml
-        }
+        val baseHtml = viewportMetaRegex.replace(rawBaseHtml, "")
         val tokens = resolveThemeTokens(script.themeName)
         val referenceWidth = if (height > width) 720f else 1280f
         val viewportScale = (width.toFloat() / referenceWidth).coerceIn(0.45f, 1.5f)
@@ -459,14 +461,16 @@ object HtmlVideoParser {
             append(']')
         }
 
-        val previewViewportMeta = if (!exportMode) {
-            """<meta name="viewport" content="width=$width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />"""
+        val viewportMeta = if (exportMode) {
+            val safeDensity = deviceDensity.coerceAtLeast(1f)
+            val initialScaleStr = String.format(Locale.US, "%.6f", (1f / safeDensity).coerceIn(0.1f, 2f))
+            """<meta name="viewport" content="width=$width, height=$height, initial-scale=$initialScaleStr, minimum-scale=$initialScaleStr, maximum-scale=$initialScaleStr, user-scalable=no" />"""
         } else {
-            ""
+            """<meta name="viewport" content="width=$width" />"""
         }
 
         val injectedHead = """
-$previewViewportMeta
+$viewportMeta
 <style id="ra-engine-style">
 :root {
   --ra-bg: ${tokens.bgStart};
@@ -478,6 +482,10 @@ $previewViewportMeta
   --ra-accent: ${tokens.accentColor};
   --ra-font-size: ${scaledFontSizePx}px;
   --ra-transition-ms: ${transitionMs}ms;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 html, body {
   width: 100% !important;
@@ -552,6 +560,8 @@ ${if (script.showProgressBar) """
 <script id="ra-engine-runtime">
 (function () {
   var EXPORT_MODE = $exportMode;
+  var TARGET_WIDTH = $width;
+  var TARGET_HEIGHT = $height;
   var TRANSITION_TYPE = "${script.transitionType.key}";
   var TRANSITION_MS = $transitionMs;
   var TOTAL_DURATION_MS = $totalDurationMs;
@@ -567,6 +577,19 @@ ${if (script.showProgressBar) """
   var cachedFillEl = null;
   var lastTransitionDone = false;
   var lastHudPct = -1;
+  var viewportFixed = false;
+
+  function ensureViewportFit() {
+    if (viewportFixed || !document.documentElement) return;
+    var iw = window.innerWidth || 0;
+    if (iw > 0 && Math.abs(iw - TARGET_WIDTH) > 4) {
+      var ratio = iw / TARGET_WIDTH;
+      document.documentElement.style.zoom = String(ratio);
+      document.documentElement.style.width = TARGET_WIDTH + 'px';
+      document.documentElement.style.height = TARGET_HEIGHT + 'px';
+    }
+    viewportFixed = true;
+  }
 
   if (EXPORT_MODE) {
     window.performance.now = function () { return virtualTimeMs; };
@@ -590,6 +613,7 @@ ${if (script.showProgressBar) """
   }
 
   function ensureHudAndTagScenes() {
+    ensureViewportFit();
     if (cachedScenes && cachedScenes.length > 0) return cachedScenes;
     var scenes = findSceneElements();
     scenes.forEach(function (el, idx) {
@@ -737,6 +761,8 @@ ${if (script.showProgressBar) """
   }
 
   window.__readAloudInitTimeline = function () {
+    viewportFixed = false;
+    ensureViewportFit();
     cachedScenes = null;
     var scenes = ensureHudAndTagScenes();
     applySceneVisualState(scenes, 0, 0, 0);

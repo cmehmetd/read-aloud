@@ -48,7 +48,8 @@ data class AppSettings(
     val videoResolutionKey: String = "720p",
     val videoFontSizeSp: Float = 32f,
     val videoShowCounter: Boolean = true,
-    val videoShowProgressBar: Boolean = true
+    val videoShowProgressBar: Boolean = true,
+    val videoSceneCount: Int = 0
 )
 
 data class PodcastTurn(
@@ -75,7 +76,9 @@ data class PlayerPlaybackState(
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val playbackSpeed: Float = 1.0f
+    val playbackSpeed: Float = 1.0f,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0
 )
 
 data class ReadAloudUiState(

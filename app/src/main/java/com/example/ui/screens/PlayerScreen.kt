@@ -6,11 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -206,7 +205,12 @@ fun PlayerScreen(
             }
 
             if (currentTrack?.isVideo == true) {
-                Box(
+                val videoAspect = if (playerState.videoWidth > 0 && playerState.videoHeight > 0) {
+                    (playerState.videoWidth.toFloat() / playerState.videoHeight.toFloat()).coerceIn(0.4f, 2.5f)
+                } else {
+                    16f / 9f
+                }
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(188.dp)
@@ -214,6 +218,12 @@ fun PlayerScreen(
                         .testTag("player_video_surface_box"),
                     contentAlignment = Alignment.Center
                 ) {
+                    val widthIfMaxHeight = maxHeight * videoAspect
+                    val (surfaceW, surfaceH) = if (widthIfMaxHeight <= maxWidth) {
+                        widthIfMaxHeight to maxHeight
+                    } else {
+                        maxWidth to (maxWidth / videoAspect)
+                    }
                     AndroidView(
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
@@ -237,9 +247,7 @@ fun PlayerScreen(
                                 })
                             }
                         },
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                        modifier = Modifier.size(width = surfaceW, height = surfaceH)
                     )
                 }
             }

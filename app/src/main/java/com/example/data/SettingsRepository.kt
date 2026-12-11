@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppSettings
@@ -41,6 +42,7 @@ class SettingsRepository(private val context: Context) {
         val VIDEO_FONT_SIZE = floatPreferencesKey("video_font_size")
         val VIDEO_SHOW_COUNTER = booleanPreferencesKey("video_show_counter")
         val VIDEO_SHOW_PROGRESS = booleanPreferencesKey("video_show_progress")
+        val VIDEO_SCENE_COUNT = intPreferencesKey("video_scene_count")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -72,7 +74,10 @@ class SettingsRepository(private val context: Context) {
             videoResolutionKey = prefs[Keys.VIDEO_RESOLUTION_KEY] ?: "720p",
             videoFontSizeSp = (prefs[Keys.VIDEO_FONT_SIZE] ?: 32f).coerceIn(18f, 56f),
             videoShowCounter = prefs[Keys.VIDEO_SHOW_COUNTER] ?: true,
-            videoShowProgressBar = prefs[Keys.VIDEO_SHOW_PROGRESS] ?: true
+            videoShowProgressBar = prefs[Keys.VIDEO_SHOW_PROGRESS] ?: true,
+            videoSceneCount = (prefs[Keys.VIDEO_SCENE_COUNT] ?: 0).let { count ->
+                if (count <= 0) 0 else count.coerceIn(2, 20)
+            }
         )
     }
 
@@ -153,7 +158,8 @@ class SettingsRepository(private val context: Context) {
         resolutionKey: String,
         fontSizeSp: Float,
         showCounter: Boolean,
-        showProgressBar: Boolean
+        showProgressBar: Boolean,
+        sceneCount: Int
     ) {
         context.dataStore.edit {
             it[Keys.VIDEO_THEME_ID] = themeId
@@ -163,6 +169,7 @@ class SettingsRepository(private val context: Context) {
             it[Keys.VIDEO_FONT_SIZE] = fontSizeSp.coerceIn(18f, 56f)
             it[Keys.VIDEO_SHOW_COUNTER] = showCounter
             it[Keys.VIDEO_SHOW_PROGRESS] = showProgressBar
+            it[Keys.VIDEO_SCENE_COUNT] = if (sceneCount <= 0) 0 else sceneCount.coerceIn(2, 20)
         }
     }
 

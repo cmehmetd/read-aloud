@@ -96,17 +96,32 @@ class InAppAudioPlayer(context: Context) {
                 }
             }
             player.setDataSource(appContext, uri)
+            if (track.isVideo) {
+                try {
+                    player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                } catch (_: Exception) {
+                }
+            }
+            player.setOnVideoSizeChangedListener { _, vw, vh ->
+                if (vw > 0 && vh > 0) {
+                    _playbackState.update { it.copy(videoWidth = vw, videoHeight = vh) }
+                }
+            }
             player.setOnPreparedListener { prepared ->
                 val speed = _playbackState.value.playbackSpeed
                 applySpeedSafely(prepared, speed)
                 requestAudioFocus()
                 prepared.start()
+                val vw = try { prepared.videoWidth } catch (_: Exception) { 0 }
+                val vh = try { prepared.videoHeight } catch (_: Exception) { 0 }
                 _playbackState.update {
                     it.copy(
                         currentTrack = track,
                         isPlaying = true,
                         positionMs = 0L,
-                        durationMs = prepared.duration.toLong().coerceAtLeast(0L)
+                        durationMs = prepared.duration.toLong().coerceAtLeast(0L),
+                        videoWidth = if (vw > 0) vw else it.videoWidth,
+                        videoHeight = if (vh > 0) vh else it.videoHeight
                     )
                 }
                 startProgressPolling()
@@ -124,7 +139,7 @@ class InAppAudioPlayer(context: Context) {
             player.setOnErrorListener { _, _, _ ->
                 releasePlayerInternal()
                 _playbackState.update {
-                    it.copy(isPlaying = false, positionMs = 0L)
+                    it.copy(isPlaying = false, positionMs = 0L, videoWidth = 0, videoHeight = 0)
                 }
                 onError("Ses dosyası oynatılamadı")
                 true
@@ -135,7 +150,9 @@ class InAppAudioPlayer(context: Context) {
                     currentTrack = track,
                     isPlaying = false,
                     positionMs = 0L,
-                    durationMs = 0L
+                    durationMs = 0L,
+                    videoWidth = 0,
+                    videoHeight = 0
                 )
             }
             player.prepareAsync()
